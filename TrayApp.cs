@@ -129,10 +129,19 @@ namespace PowerHz
 
         public bool DrrSupported(DisplayInfo d)
         {
-            if (d.DrrOn) return true;
-            if (!NativeDisplay.DrrApiAvailable) return false;
+            var ds = _settings.Get(d.Key);
+            if (d.DrrOn)
+            {
+                if (ds != null && ds.DrrRefused) { ds.DrrRefused = false; Save(); }   // it works after all
+                return true;
+            }
+            if (!NativeDisplay.DrrApiAvailable || (ds != null && ds.DrrRefused)) return false;
             string k = $"{d.Key}|{d.Width}x{d.Height}";
-            if (!_drr.TryGetValue(k, out bool ok)) _drr[k] = ok = NativeDisplay.CheckDrrSupport(d.DeviceName);
+            if (!_drr.TryGetValue(k, out bool ok))
+            {
+                var rates = Rates(d);
+                _drr[k] = ok = rates.Count > 0 && NativeDisplay.CheckDrrSupport(d.DeviceName, rates.Max());
+            }
             return ok;
         }
 
@@ -156,6 +165,8 @@ namespace PowerHz
         {
             var ds = _settings.Get(key);
             if (ds == null) return;
+            // Choosing Dynamic keeps the fixed rate that was chosen before, used if Dynamic isn't available
+            if (dynamic && ds.Hz(forAC) > 0) hz = ds.Hz(forAC);
             if (forAC) { ds.PluggedInHz = hz; ds.PluggedInDynamic = dynamic; }
             else { ds.BatteryHz = hz; ds.BatteryDynamic = dynamic; }
             Save();
@@ -323,11 +334,11 @@ namespace PowerHz
                     if (displayChange && _cache.Skip(d.Key, d.DeviceName, target.Code, ac)) continue;
 
                     string err = null;
-                    bool change = !target.IsMet(d);
+                    bool change = !target.IsMet(d), ignored = false;
                     if (change)
                     {
                         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                        err = target.Dynamic ? NativeDisplay.EnableDrr(d.DeviceName, target.Hz, RateTarget.BaseHz(rates))
+                        err = target.Dynamic ? NativeDisplay.EnableDrr(d.DeviceName, target.Hz, RateTarget.BaseHz(rates), out ignored)
                                              : NativeDisplay.SetFixedRate(d.DeviceName, target.Hz);
                         driverTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                         _displayCache.InvalidateDisplays();   // the icon and window should show the new rate
@@ -338,11 +349,21 @@ namespace PowerHz
                         if (change)
                             changed.Add(displays.Count > 1 ? $"{d.Name}: {target.Text}" : $"Refresh rate set to {target.Text}");
                     }
+                    else if (ignored)
+                    {
+                        // Windows accepts Dynamic refresh rate for this display but doesn't turn it on: it isn't
+                        // offered again, and the fixed rate is set straight away instead
+                        ds.DrrRefused = true;
+                        Save();
+                        var fallback = RateTarget.For(ds, ac, rates, false);
+                        Notify("Dynamic refresh rate isn't available", $"{d.Name}: using {fallback.Text} instead.", ToolTipIcon.Info, force: true);
+                        retry = true;
+                    }
                     else
                     {
                         int tries = _cache.Failed(d.Key, d.DeviceName, target.Code, ac);
                         if (tries < ApplyCache.MaxTries) retry = true;
-                        // Windows wouldn't turn on Dynamic refresh rate: use the fixed rate from now on
+                        // Windows wouldn't turn on Dynamic refresh rate right now: use the fixed rate for now
                         // (asked again after waking or when the settings window opens)
                         if (target.Dynamic) { _drr[$"{d.Key}|{d.Width}x{d.Height}"] = false; retry = true; }
                         if (tries == 1 || !displayChange)   // warn once, not on every retry
@@ -422,14 +443,18 @@ namespace PowerHz
             {
                 var ds = main != null ? _settings.Get(main.Key) : null;
                 second = ds == null || !ds.Managed ? "Display not switched"
-                       : $"Auto: {Short(ds, true)} AC / {Short(ds, false)} battery";
+                       : $"Auto: {Short(ds, true, main)} AC / {Short(ds, false, main)} battery";
             }
             string now = main != null && main.DrrOn ? $"Dynamic {hz} Hz" : $"{hz} Hz";
             string tip = $"{now} · {AppInfo.StateName(ac)}\n{second}";
             _tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;   // .NET Framework limit
         }
 
-        static string Short(DisplaySettings ds, bool ac) => ds.Dynamic(ac) ? $"Dynamic {ds.Hz(ac)}" : $"{ds.Hz(ac)} Hz";
+        string Short(DisplaySettings ds, bool ac, DisplayInfo d)
+        {
+            var t = RateTarget.For(ds, ac, Rates(d), ds.Dynamic(ac) && DrrSupported(d));
+            return t.Dynamic ? $"Dynamic {t.Hz}" : $"{t.Hz} Hz";
+        }
 
         void DrawIcon(int hz, Color bg, int size)
         {

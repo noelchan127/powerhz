@@ -21,6 +21,9 @@ namespace PowerHz
         // Windows 11 Dynamic refresh rate for that power state, up to the display's highest rate.
         // The Hz value is kept too: it's used if Dynamic isn't available (e.g. on another PC or Windows 10).
         public bool PluggedInDynamic, BatteryDynamic;
+        // Windows accepted Dynamic refresh rate for this display but never turned it on: don't offer it
+        // again, unless Windows is later seen with it on (e.g. turned on in Windows Settings)
+        public bool DrrRefused;
         public string Port = "";     // external monitors: port last seen on, e.g. "t10c1" ("" = unknown)
 
         public int Hz(bool ac) => ac ? PluggedInHz : BatteryHz;
@@ -88,6 +91,7 @@ namespace PowerHz
                                         BatteryHz = ReadInt(e, "BatteryHz", 0),
                                         PluggedInDynamic = ReadInt(e, "PluggedInDynamic", 0) != 0,
                                         BatteryDynamic = ReadInt(e, "BatteryDynamic", 0) != 0,
+                                        DrrRefused = ReadInt(e, "DrrRefused", 0) != 0,
                                     };
                                     // 1.2.0/1.2.1 didn't save the port, but put it in the ID of identical monitors
                                     ds.Port = (e.GetValue("Port") as string) ?? PortFromKey(ds.Key);
@@ -191,6 +195,7 @@ namespace PowerHz
                             e.SetValue("BatteryHz", ds.BatteryHz, RegistryValueKind.DWord);
                             e.SetValue("PluggedInDynamic", ds.PluggedInDynamic ? 1 : 0, RegistryValueKind.DWord);
                             e.SetValue("BatteryDynamic", ds.BatteryDynamic ? 1 : 0, RegistryValueKind.DWord);
+                            e.SetValue("DrrRefused", ds.DrrRefused ? 1 : 0, RegistryValueKind.DWord);
                             e.SetValue("Port", ds.Port ?? "", RegistryValueKind.String);
                         }
                     }
@@ -322,9 +327,8 @@ namespace PowerHz
                             if (existing.PluggedInHz <= 0) existing.PluggedInHz = late.Max();
                             if (existing.BatteryHz <= 0)
                             {
-                                bool dyn = drrFor != null && drrFor(d);
-                                existing.BatteryHz = dyn ? late.Max() : SuggestedBattery(late);
-                                existing.BatteryDynamic |= dyn;
+                                existing.BatteryHz = SuggestedBattery(late);
+                                existing.BatteryDynamic |= drrFor != null && drrFor(d);
                             }
                             changed = true;
                         }
@@ -341,11 +345,8 @@ namespace PowerHz
                     BatteryHz = rates.Count > 0 ? SuggestedBattery(rates) : 0,
                     Port = d.IsEdidExternal ? d.Port : "",
                 };
-                if (rates.Count > 0 && drrFor != null && drrFor(d))
-                {
-                    ds.BatteryDynamic = true;
-                    ds.BatteryHz = rates.Max();
-                }
+                // The battery rate (60 Hz) stays as the fallback if Windows won't turn Dynamic on
+                if (rates.Count > 0 && drrFor != null && drrFor(d)) ds.BatteryDynamic = true;
 
                 if (legacyTarget != null && d == legacyTarget)
                 {

@@ -267,7 +267,11 @@ namespace PowerHz
             }
         }
 
-        static double Hz(uint num, uint den) => den == 0 ? 0 : (double)num / den;
+        // 0xFFFFFFFE/0xFFFFFFFF mean "unspecified" (e.g. a virtual machine's display): reported as 0
+        static double Hz(uint num, uint den) => den == 0 || num >= 0xFFFFFFF0u || den >= 0xFFFFFFF0u ? 0 : (double)num / den;
+
+        /// <summary>Microsoft: Dynamic refresh rate needs a display that runs at 120 Hz or more (and supports VRR).</summary>
+        internal const int DrrMinHz = 120;
 
         /// <summary>One snapshot of the active display paths and their modes.</summary>
         sealed class Config
@@ -376,9 +380,9 @@ namespace PowerHz
         /// Whether Windows can turn on Dynamic refresh rate for this display: it's on already, or Windows
         /// accepts it in a dry run (SDC_VALIDATE, nothing changes). Windows 11 only.
         /// </summary>
-        public static bool CheckDrrSupport(string deviceName)
+        public static bool CheckDrrSupport(string deviceName, int maxHz)
         {
-            if (!DrrApiAvailable) return false;
+            if (!DrrApiAvailable || maxHz < DrrMinHz) return false;
             try
             {
                 var c = Query(true);
@@ -401,10 +405,12 @@ namespace PowerHz
         /// maxHz and Windows lowers it (to about baseHz) when nothing on screen moves. First sets the
         /// fixed maxHz the usual way if needed. Windows documents only the on/off flag, so a few ways of
         /// asking are tried, each one checked with a dry run first and confirmed by reading it back.
-        /// Returns null on success, otherwise an error description.
+        /// Returns null on success, otherwise an error description. ignored = Windows accepted every request
+        /// but didn't turn it on: this display doesn't really support it (a virtual machine's display does this).
         /// </summary>
-        public static string EnableDrr(string deviceName, int maxHz, int baseHz)
+        public static string EnableDrr(string deviceName, int maxHz, int baseHz, out bool ignored)
         {
+            ignored = false;
             if (!DrrApiAvailable) return "Dynamic refresh rate needs Windows 11.";
             try
             {
@@ -447,7 +453,9 @@ namespace PowerHz
                     if (ok) return null;
                     codes.Add(v != 0 ? $"check {v}" : $"apply {r}");
                 }
-                return "Windows didn't turn on Dynamic refresh rate (" + string.Join(", ", codes) + ").";
+                ignored = codes.All(x => x == "apply 0");
+                return ignored ? "Windows doesn't turn on Dynamic refresh rate for this display."
+                               : "Windows didn't turn on Dynamic refresh rate (" + string.Join(", ", codes) + ").";
             }
             catch (Exception ex) { Log($"{Short(deviceName)} turning on failed: {ex.Message}"); return "Couldn't turn on Dynamic refresh rate: " + ex.Message; }
         }

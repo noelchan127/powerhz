@@ -437,7 +437,7 @@ namespace PowerHz
                 ? productName.Replace("Windows 10", "Windows 11") : productName;
         }
 
-        static string Setting(DisplaySettings ds, bool ac) => ds.Dynamic(ac) ? $"Dynamic ({ds.Hz(ac)} Hz)" : $"{ds.Hz(ac)} Hz";
+        static string Setting(DisplaySettings ds, bool ac) => ds.Dynamic(ac) ? $"Dynamic (else {ds.Hz(ac)} Hz)" : $"{ds.Hz(ac)} Hz";
 
         internal static string DiagnosticText(IAppHost host)
         {
@@ -466,7 +466,8 @@ namespace PowerHz
                 sb.AppendLine($"  dynamic refresh rate: {(d.DrrOn ? "on" : "off")}, {(drr ? "supported" : "not supported")}; " +
                               $"physical {d.PhysicalHz:0.##} Hz, virtual {d.VirtualHz:0.##} Hz, path flags 0x{d.PathFlags:X}");
                 sb.AppendLine(ds == null ? "  settings: none"
-                    : $"  settings: {(ds.Managed ? "switched" : "not switched")}, plugged in {Setting(ds, true)}, battery {Setting(ds, false)}");
+                    : $"  settings: {(ds.Managed ? "switched" : "not switched")}, plugged in {Setting(ds, true)}, battery {Setting(ds, false)}" +
+                      (ds.DrrRefused ? ", Dynamic refused by Windows" : ""));
             }
             var log = NativeDisplay.DrrLog;
             if (log.Count > 0)

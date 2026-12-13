@@ -101,18 +101,17 @@ namespace PowerHz
                 // Dynamic refresh rate: read only, plus Windows' dry run (nothing changes)
                 Info($"{d.ShortDeviceName} dynamic refresh rate {(d.DrrOn ? "on" : "off")}, physical {d.PhysicalHz:0.###} Hz, " +
                      $"virtual {d.VirtualHz:0.###} Hz, path flags 0x{d.PathFlags:X}");
-                if (d.PhysicalHz > 0 && !d.DrrOn)
+                if (d.PhysicalHz > 0 && !d.DrrOn)   // 0 = Windows says "unspecified" (e.g. a virtual machine's display)
                     Check(Math.Abs(Math.Round(d.PhysicalHz) - d.CurrentHz) <= 1,
                           $"{d.ShortDeviceName} physical rate from Windows' display configuration ({d.PhysicalHz:0.###} Hz) matches the current rate");
                 sw.Restart();
-                bool drr = NativeDisplay.CheckDrrSupport(d.DeviceName);
+                bool drr = NativeDisplay.CheckDrrSupport(d.DeviceName, rates.Count > 0 ? rates.Max() : 0);
                 Info($"{d.ShortDeviceName} supports dynamic refresh rate: {drr} (asked in {sw.ElapsedMilliseconds} ms)");
                 Check(NativeDisplay.GetDisplays().First(x => x.DeviceName == d.DeviceName).CurrentHz == d.CurrentHz && !NativeDisplay.GetDisplays().First(x => x.DeviceName == d.DeviceName).DrrOn == !d.DrrOn,
                       $"{d.ShortDeviceName} the dynamic refresh rate check changed nothing");
             }
             Info($"Windows 11 display flags available: {NativeDisplay.DrrApiAvailable}");
-            if (NativeDisplay.DrrApiAvailable)
-                Check(displays.Any(d => d.PhysicalHz > 0), "physical refresh rates read from Windows' display configuration");
+            Info($"physical refresh rates reported for {displays.Count(d => d.PhysicalHz > 0)} of {displays.Count} display(s)");
             foreach (var line in NativeDisplay.DrrLog) Info("log: " + line);
             Check(NativeDisplay.MainDisplay(displays) != null, "a main display is chosen for the tray icon");
 
@@ -461,8 +460,10 @@ namespace PowerHz
             var s = new Settings();
             s.EnsureDisplays(laptop, FakeRates, FakeDrr);
             var i = s.Get("internal");
-            Check(i.Managed && i.PluggedInHz == 165 && !i.PluggedInDynamic && i.BatteryDynamic && i.BatteryHz == 165,
-                  "new panel with Dynamic refresh rate: 165 Hz plugged in, Dynamic (165 Hz) on battery");
+            Check(i.Managed && i.PluggedInHz == 165 && !i.PluggedInDynamic && i.BatteryDynamic && i.BatteryHz == 60,
+                  "new panel with Dynamic refresh rate: 165 Hz plugged in, Dynamic on battery (60 Hz if Windows won't turn it on)");
+            var dyn = RateTarget.For(i, false, FakeRates(laptop[0]), true);
+            Check(dyn.Dynamic && dyn.Hz == 165, "…Dynamic goes up to the panel's 165 Hz");
             Check(laptop.Skip(1).All(d => !s.Get(d.Key).BatteryDynamic && !s.Get(d.Key).PluggedInDynamic), "displays without it keep fixed rates");
             var plain = new List<DisplayInfo> { new DisplayInfo { DeviceName = @"\\.\DISPLAY1", IsInternal = true, Width = 2880, Height = 1800, CurrentHz = 120 } };
             NativeDisplay.AssignKeys(plain);
@@ -470,7 +471,14 @@ namespace PowerHz
             Check(s2.Get("internal").BatteryHz == 60 && !s2.Get("internal").BatteryDynamic, "panel without Dynamic: 60 Hz on battery as before");
             var late = new Settings(); late.EnsureDisplays(laptop, d => new List<int>(), FakeDrr);
             late.EnsureDisplays(laptop, FakeRates, FakeDrr);
-            Check(late.Get("internal").BatteryDynamic && late.Get("internal").BatteryHz == 165, "rates reported late: Dynamic on battery filled in too");
+            Check(late.Get("internal").BatteryDynamic && late.Get("internal").BatteryHz == 60, "rates reported late: Dynamic on battery filled in too");
+
+            // Choosing Dynamic in the app keeps the fixed rate chosen before as the fallback
+            var host2 = new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false);
+            host2.SetRate("internal", false, 48);
+            host2.SetRate("internal", false, 165, dynamic: true);
+            Check(host2.Settings.Get("internal").BatteryDynamic && host2.Settings.Get("internal").BatteryHz == 48,
+                  "choosing Dynamic keeps 48 Hz as the fallback");
 
             // Saved and reloaded
             string original = Settings.KeyPath;
@@ -481,7 +489,9 @@ namespace PowerHz
                 s.Get("internal").PluggedInDynamic = true;
                 s.Save();
                 var r = Settings.Load().Get("internal");
-                Check(r.BatteryDynamic && r.PluggedInDynamic && r.BatteryHz == 165, "Dynamic choices saved and reloaded");
+                Check(r.BatteryDynamic && r.PluggedInDynamic && r.BatteryHz == 60 && !r.DrrRefused, "Dynamic choices saved and reloaded");
+                s.Get("internal").DrrRefused = true; s.Save();
+                Check(Settings.Load().Get("internal").DrrRefused, "a display where Windows ignored Dynamic is remembered");
             }
             finally
             {
@@ -650,6 +660,7 @@ namespace PowerHz
             public void SetRate(string key, bool forAC, int hz, bool dynamic = false)
             {
                 var d = Settings.Get(key);
+                if (dynamic && d.Hz(forAC) > 0) hz = d.Hz(forAC);
                 if (forAC) { d.PluggedInHz = hz; d.PluggedInDynamic = dynamic; } else { d.BatteryHz = hz; d.BatteryDynamic = dynamic; }
             }
             public void SetNotifications(bool on) => Settings.Notifications = on;

@@ -41,7 +41,7 @@ function RunValue { (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Pow
 function OldRunValue { (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).RefreshRateSwitcher }
 function AppProcs { @(Get-Process PowerHz -ErrorAction SilentlyContinue) }
 function OldAppProcs { @(Get-Process RefreshRateSwitcher -ErrorAction SilentlyContinue) }
-function StopApp { @((AppProcs) + (OldAppProcs)) | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1 }
+function StopApp { @(AppProcs; OldAppProcs) | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1 }
 
 function Install([string]$file, [string[]]$extra = @()) {
   # -Wait would also wait for anything setup starts; wait for setup itself, with a time limit

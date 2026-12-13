@@ -91,6 +91,13 @@ Remove-Item $settingsKey -Recurse -ErrorAction SilentlyContinue
 Remove-Item $errorLog, $eventLog -ErrorAction SilentlyContinue
 Check ([bool](Install-VirtualDisplays -Count 1 -Rates 60, 120, 144, 165 | Select-Object -Last 1)) 'virtual monitor installed'
 Show 'displays'
+
+# The built-in self-test again, now with a monitor that has several rates: among other things it checks
+# the physical rate read from Windows' display configuration, and asks about Dynamic refresh rate (dry run)
+$st = Join-Path $results 'selftest'
+$p = Start-Process $Exe -ArgumentList '--selftest', "`"$st`"" -Wait -PassThru
+Get-Content (Join-Path $st 'selftest.txt') | Select-String 'DISPLAY|dynamic|physical|FAIL' | ForEach-Object { Note "  $($_.Line.Trim())" }
+Check ($p.ExitCode -eq 0) "self-test with the virtual monitor attached: exit code $($p.ExitCode)"
 Set-Content $powerFile 'ac' -NoNewline
 
 # First start creates settings; external monitors start out "not switched"
