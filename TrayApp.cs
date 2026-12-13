@@ -135,7 +135,9 @@ namespace PowerHz
                 if (ds != null && ds.DrrRefused) { ds.DrrRefused = false; Save(); }   // it works after all
                 return true;
             }
-            if (!NativeDisplay.DrrApiAvailable || (ds != null && ds.DrrRefused)) return false;
+            // Windows offers Dynamic refresh rate for laptop screens; external monitors aren't asked (each
+            // dry run costs a display-configuration request, and on CI's virtual monitors it slowed things down)
+            if (!NativeDisplay.DrrApiAvailable || !d.IsInternal || (ds != null && ds.DrrRefused)) return false;
             string k = $"{d.Key}|{d.Width}x{d.Height}";
             if (!_drr.TryGetValue(k, out bool ok))
             {

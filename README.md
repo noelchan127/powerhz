@@ -131,8 +131,9 @@ This closes the app and removes files, the Start Menu entry, the startup entry (
 Startup apps setting for it) and saved settings.
 
 ## Dynamic refresh rate
-Windows 11's Dynamic refresh rate (DRR) needs a screen with variable refresh rate (VRR) running at 120 Hz or
-more, and a graphics driver that supports it; most are built-in laptop screens. Where Windows supports it,
+Windows 11's Dynamic refresh rate (DRR) needs a built-in laptop screen with variable refresh rate (VRR)
+running at 120 Hz or more, and a graphics driver that supports it. (If Dynamic is already on for an external
+monitor, PowerHz shows it too.) Where Windows supports it,
 PowerHz offers **Dynamic (*xx* Hz)** at the top of each rate list, next to the fixed rates. It's the same
 setting as "Dynamic" in Settings → System → Display → Advanced display, and PowerHz turns it on or off as the
 power source changes.
