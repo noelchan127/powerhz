@@ -1,4 +1,4 @@
-// Refresh Rate Switcher
+// PowerHz
 // Copyright (C) 2026 Noel Chan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,10 +13,10 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace RefreshRateSwitcher
+namespace PowerHz
 {
     /// <summary>
-    /// "RefreshRateSwitcher.exe --selftest &lt;dir&gt;" – checks the Windows API calls on the real machine,
+    /// "PowerHz.exe --selftest &lt;dir&gt;" – checks the Windows API calls on the real machine,
     /// the settings/migration logic, and the window layout with simulated multi-monitor setups.
     /// Never changes the display mode or the real settings. Writes selftest.txt and PNG previews to &lt;dir&gt;.
     /// </summary>
@@ -42,12 +42,17 @@ namespace RefreshRateSwitcher
             _log.AppendLine("OS: " + Environment.OSVersion + (Environment.Is64BitProcess ? " (64-bit)" : " (32-bit)"));
             _log.AppendLine();
 
+            // Never touch real settings, including ones saved under the app's old name
+            string legacy = Settings.LegacyKeyPath;
+            Settings.LegacyKeyPath = @"Software\PowerHz-SelfTest-Legacy";
             var steps = new (string name, Action<string> run)[]
             {
                 ("Windows display APIs", d => RealDisplays()),
                 ("Display IDs", d => KeyAssignment()),
                 ("Nearest rate", d => NearestRate()),
                 ("Settings & migration", d => SettingsTests()),
+                ("Settings from Refresh Rate Switcher", d => LegacyKeyTests()),
+                ("Dynamic refresh rate", d => DrrTests()),
                 ("Display identity & late rates", d => IdentityTests()),
                 ("Power events & retries", d => EventTests()),
                 ("Robustness", d => RobustnessTests()),
@@ -63,6 +68,7 @@ namespace RefreshRateSwitcher
                 _log.AppendLine();
             }
 
+            Settings.LegacyKeyPath = legacy;
             _log.AppendLine(_fails == 0 ? "ALL PASSED" : $"{_fails} FAILURE(S)");
             File.WriteAllText(Path.Combine(dir, "selftest.txt"), _log.ToString());
             return _fails == 0 ? 0 : 1;
@@ -91,7 +97,23 @@ namespace RefreshRateSwitcher
                 var t = NativeDisplay.TestRate(d.DeviceName, d.CurrentHz);
                 Check(t == null, $"{d.ShortDeviceName} driver accepts its current rate (CDS_TEST){(t == null ? "" : ": " + t)}");
                 Check(NativeDisplay.SetRate(d.DeviceName, d.CurrentHz) == null, $"{d.ShortDeviceName} SetRate to the current rate is a no-op");
+
+                // Dynamic refresh rate: read only, plus Windows' dry run (nothing changes)
+                Info($"{d.ShortDeviceName} dynamic refresh rate {(d.DrrOn ? "on" : "off")}, physical {d.PhysicalHz:0.###} Hz, " +
+                     $"virtual {d.VirtualHz:0.###} Hz, path flags 0x{d.PathFlags:X}");
+                if (d.PhysicalHz > 0 && !d.DrrOn)
+                    Check(Math.Abs(Math.Round(d.PhysicalHz) - d.CurrentHz) <= 1,
+                          $"{d.ShortDeviceName} physical rate from Windows' display configuration ({d.PhysicalHz:0.###} Hz) matches the current rate");
+                sw.Restart();
+                bool drr = NativeDisplay.CheckDrrSupport(d.DeviceName);
+                Info($"{d.ShortDeviceName} supports dynamic refresh rate: {drr} (asked in {sw.ElapsedMilliseconds} ms)");
+                Check(NativeDisplay.GetDisplays().First(x => x.DeviceName == d.DeviceName).CurrentHz == d.CurrentHz && !NativeDisplay.GetDisplays().First(x => x.DeviceName == d.DeviceName).DrrOn == !d.DrrOn,
+                      $"{d.ShortDeviceName} the dynamic refresh rate check changed nothing");
             }
+            Info($"Windows 11 display flags available: {NativeDisplay.DrrApiAvailable}");
+            if (NativeDisplay.DrrApiAvailable)
+                Check(displays.Any(d => d.PhysicalHz > 0), "physical refresh rates read from Windows' display configuration");
+            foreach (var line in NativeDisplay.DrrLog) Info("log: " + line);
             Check(NativeDisplay.MainDisplay(displays) != null, "a main display is chosen for the tray icon");
 
             // What one display change cost before and after DisplayCache: before, the tray icon, the
@@ -139,6 +161,9 @@ namespace RefreshRateSwitcher
             if (d.Name.StartsWith("DELL")) return new List<int> { 30, 50, 59, 60 };
             return new List<int> { 60, 100, 120, 144 };
         }
+
+        // The 165 Hz built-in panel supports Dynamic refresh rate; the other displays don't
+        static bool FakeDrr(DisplayInfo d) => d.DrrOn || (d.IsInternal && d.Width == 2560);
 
         static void KeyAssignment()
         {
@@ -192,7 +217,7 @@ namespace RefreshRateSwitcher
         static void SettingsTests()
         {
             string original = Settings.KeyPath;
-            Settings.KeyPath = @"Software\RefreshRateSwitcher-SelfTest";
+            Settings.KeyPath = @"Software\PowerHz-SelfTest";
             try
             {
                 void Wipe() => Registry.CurrentUser.DeleteSubKeyTree(Settings.KeyPath, false);
@@ -286,7 +311,7 @@ namespace RefreshRateSwitcher
                   "model and port read back from saved IDs");
 
             string original = Settings.KeyPath;
-            Settings.KeyPath = @"Software\RefreshRateSwitcher-SelfTest";
+            Settings.KeyPath = @"Software\PowerHz-SelfTest";
             try
             {
                 void Wipe() => Registry.CurrentUser.DeleteSubKeyTree(Settings.KeyPath, false);
@@ -359,6 +384,134 @@ namespace RefreshRateSwitcher
                 try { Registry.CurrentUser.DeleteSubKeyTree(Settings.KeyPath, false); } catch { }
                 Settings.KeyPath = original;
             }
+        }
+
+        static void LegacyKeyTests()
+        {
+            string original = Settings.KeyPath;
+            Settings.KeyPath = @"Software\PowerHz-SelfTest";
+            try
+            {
+                void Wipe()
+                {
+                    Registry.CurrentUser.DeleteSubKeyTree(Settings.KeyPath, false);
+                    Registry.CurrentUser.DeleteSubKeyTree(Settings.LegacyKeyPath, false);
+                }
+                // Settings saved by Refresh Rate Switcher 1.2.x
+                Wipe();
+                using (var k = Registry.CurrentUser.CreateSubKey(Settings.LegacyKeyPath))
+                {
+                    k.SetValue("Enabled", 1); k.SetValue("Notifications", 0);
+                    using (var d = k.CreateSubKey(@"Displays\internal"))
+                    { d.SetValue("Key", "internal"); d.SetValue("Name", "Built-in display"); d.SetValue("Managed", 1); d.SetValue("PluggedInHz", 120); d.SetValue("BatteryHz", 48); }
+                    using (var d = k.CreateSubKey(@"Displays\path://?/DISPLAY#GSM5B7F"))
+                    { d.SetValue("Key", @"path:\\?\DISPLAY#GSM5B7F"); d.SetValue("Managed", 0); d.SetValue("PluggedInHz", 144); d.SetValue("BatteryHz", 60); }
+                }
+                var s = Settings.Load();
+                Check(!s.FirstRun && !s.Notifications, "general settings moved from Refresh Rate Switcher (not a first run)");
+                var i = s.Get("internal");
+                Check(i != null && i.Managed && i.PluggedInHz == 120 && i.BatteryHz == 48 && s.Displays.Count == 2,
+                      "display settings moved from Refresh Rate Switcher (120/48 Hz, 2 displays)");
+                Check(s.Get(@"path:\\?\DISPLAY#GSM5B7F") != null, "…including an ID with special characters");
+                Check(Registry.CurrentUser.OpenSubKey(Settings.LegacyKeyPath) == null, "old settings removed once moved");
+                Check(!Settings.MigrateLegacyKey(), "moved only once");
+
+                // Settings already exist under the new name: an old leftover is ignored
+                using (var k = Registry.CurrentUser.CreateSubKey(Settings.LegacyKeyPath)) k.SetValue("Notifications", 1);
+                Check(!Settings.MigrateLegacyKey() && !Settings.Load().Notifications, "existing PowerHz settings are never overwritten by old ones");
+
+                // 1.1.x settings (no Displays key) still reach the display they controlled after the move
+                Wipe();
+                using (var k = Registry.CurrentUser.CreateSubKey(Settings.LegacyKeyPath))
+                { k.SetValue("PluggedInHz", 120); k.SetValue("BatteryHz", 48); k.SetValue("Display", "auto"); }
+                var laptop = Laptop(); NativeDisplay.AssignKeys(laptop);
+                s = Settings.Load();
+                s.EnsureDisplays(laptop, FakeRates);
+                Check(s.Get("internal").Managed && s.Get("internal").PluggedInHz == 120 && s.Get("internal").BatteryHz == 48,
+                      "1.1.x settings moved and carried over to the display they controlled");
+            }
+            finally
+            {
+                try { Registry.CurrentUser.DeleteSubKeyTree(Settings.KeyPath, false); } catch { }
+                try { Registry.CurrentUser.DeleteSubKeyTree(Settings.LegacyKeyPath, false); } catch { }
+                Settings.KeyPath = original;
+            }
+        }
+
+        static void DrrTests()
+        {
+            var rates = new List<int> { 48, 60, 120, 165 };
+            var ds = new DisplaySettings { Managed = true, PluggedInHz = 165, BatteryHz = 165, BatteryDynamic = true };
+            var ac = RateTarget.For(ds, true, rates, true);
+            var bat = RateTarget.For(ds, false, rates, true);
+            Check(!ac.Dynamic && ac.Hz == 165 && bat.Dynamic && bat.Hz == 165, "plugged in: fixed 165 Hz; on battery: Dynamic (165 Hz)");
+            Check(bat.Text == "Dynamic (165 Hz)" && ac.Text == "165 Hz" && bat.Code != ac.Code, "Dynamic and the fixed rate are told apart");
+            var noDrr = RateTarget.For(ds, false, rates, false);
+            Check(!noDrr.Dynamic && noDrr.Hz == 165, "where Dynamic isn't available, the saved rate is used instead");
+            Check(RateTarget.For(new DisplaySettings(), false, rates, true).Hz == 0, "nothing chosen yet: nothing to set");
+
+            var panel = new DisplayInfo { CurrentHz = 165 };
+            Check(ac.IsMet(panel) && !bat.IsMet(panel), "fixed 165 Hz is already set; Dynamic isn't");
+            panel.DrrOn = true; panel.CurrentHz = 60;   // Windows may report the lower desktop rate while Dynamic is on
+            Check(bat.IsMet(panel) && !ac.IsMet(panel), "with Dynamic on: Dynamic is met, and a fixed rate needs Dynamic turned off");
+            Check(RateTarget.BaseHz(rates) == 60 && RateTarget.BaseHz(new List<int> { 100, 144 }) == 100, "Dynamic's low rate: 60 Hz, or the lowest");
+
+            // New displays: Dynamic on battery where it's supported
+            var laptop = Laptop(); NativeDisplay.AssignKeys(laptop);
+            var s = new Settings();
+            s.EnsureDisplays(laptop, FakeRates, FakeDrr);
+            var i = s.Get("internal");
+            Check(i.Managed && i.PluggedInHz == 165 && !i.PluggedInDynamic && i.BatteryDynamic && i.BatteryHz == 165,
+                  "new panel with Dynamic refresh rate: 165 Hz plugged in, Dynamic (165 Hz) on battery");
+            Check(laptop.Skip(1).All(d => !s.Get(d.Key).BatteryDynamic && !s.Get(d.Key).PluggedInDynamic), "displays without it keep fixed rates");
+            var plain = new List<DisplayInfo> { new DisplayInfo { DeviceName = @"\\.\DISPLAY1", IsInternal = true, Width = 2880, Height = 1800, CurrentHz = 120 } };
+            NativeDisplay.AssignKeys(plain);
+            var s2 = new Settings(); s2.EnsureDisplays(plain, FakeRates, FakeDrr);
+            Check(s2.Get("internal").BatteryHz == 60 && !s2.Get("internal").BatteryDynamic, "panel without Dynamic: 60 Hz on battery as before");
+            var late = new Settings(); late.EnsureDisplays(laptop, d => new List<int>(), FakeDrr);
+            late.EnsureDisplays(laptop, FakeRates, FakeDrr);
+            Check(late.Get("internal").BatteryDynamic && late.Get("internal").BatteryHz == 165, "rates reported late: Dynamic on battery filled in too");
+
+            // Saved and reloaded
+            string original = Settings.KeyPath;
+            Settings.KeyPath = @"Software\PowerHz-SelfTest";
+            try
+            {
+                Registry.CurrentUser.DeleteSubKeyTree(Settings.KeyPath, false);
+                s.Get("internal").PluggedInDynamic = true;
+                s.Save();
+                var r = Settings.Load().Get("internal");
+                Check(r.BatteryDynamic && r.PluggedInDynamic && r.BatteryHz == 165, "Dynamic choices saved and reloaded");
+            }
+            finally
+            {
+                try { Registry.CurrentUser.DeleteSubKeyTree(Settings.KeyPath, false); } catch { }
+                Settings.KeyPath = original;
+            }
+
+            // Re-apply bookkeeping: switching between Dynamic and fixed at the same top rate is a change
+            var c = new ApplyCache();
+            c.Succeeded("internal", @"\\.\DISPLAY1", bat.Code, false);
+            Check(c.Skip("internal", @"\\.\DISPLAY1", bat.Code, false) && !c.Skip("internal", @"\\.\DISPLAY1", new RateTarget(165, false).Code, false),
+                  "Dynamic set once isn't set again; picking fixed 165 Hz instead is");
+
+            // Tray menu
+            using (var menu = new ContextMenuStrip())
+            {
+                var host = new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false);
+                host.SetRate("internal", false, 165, dynamic: true);
+                TrayMenu.Build(menu, host);
+                var t = MenuTexts(menu.Items);
+                foreach (var line in t) Info(line);
+                Check(t.Any(x => x.StartsWith("On battery: Dynamic (165 Hz)")) && t.Any(x => x.Trim() == "[x] Dynamic (165 Hz)"),
+                      "menu: Dynamic offered and ticked for the battery");
+                Check(t.Any(x => x.StartsWith("Plugged in: 165 Hz")), "menu: plugged in still a fixed rate");
+                var noDyn = new FakeHost(new List<DisplayInfo> { Laptop()[1] }, ac: false);
+                TrayMenu.Build(menu, noDyn);
+                Check(!MenuTexts(menu.Items).Any(x => x.Contains("Dynamic")), "menu: no Dynamic for a display without it");
+            }
+            Check(SettingsForm.DiagnosticText(new FakeHost(Laptop(), true)).Contains("dynamic refresh rate: off, supported"),
+                  "system info reports Dynamic refresh rate support");
         }
 
         static void CacheTests()
@@ -446,7 +599,7 @@ namespace RefreshRateSwitcher
                   "Windows' Startup apps switch read correctly (2/6 = on, 3/7 = off, none = on)");
 
             string original = Settings.KeyPath;
-            Settings.KeyPath = @"Software\RefreshRateSwitcher-SelfTest";
+            Settings.KeyPath = @"Software\PowerHz-SelfTest";
             try
             {
                 Registry.CurrentUser.DeleteSubKeyTree(Settings.KeyPath, false);
@@ -491,9 +644,14 @@ namespace RefreshRateSwitcher
             public bool OnAC { get; set; }
             public List<DisplayInfo> Displays() => _displays;
             public List<int> Rates(DisplayInfo d) => FakeRates(d);
+            public bool DrrSupported(DisplayInfo d) => FakeDrr(d);
             public void SetEnabled(bool on) => Settings.Enabled = on;
             public void SetManaged(string key, bool on) => Settings.Get(key).Managed = on;
-            public void SetRate(string key, bool forAC, int hz) { var d = Settings.Get(key); if (forAC) d.PluggedInHz = hz; else d.BatteryHz = hz; }
+            public void SetRate(string key, bool forAC, int hz, bool dynamic = false)
+            {
+                var d = Settings.Get(key);
+                if (forAC) { d.PluggedInHz = hz; d.PluggedInDynamic = dynamic; } else { d.BatteryHz = hz; d.BatteryDynamic = dynamic; }
+            }
             public void SetNotifications(bool on) => Settings.Notifications = on;
             public bool StartupEnabled { get; set; } = true;
             public void OpenSettings(bool about = false) { }

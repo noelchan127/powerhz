@@ -1,4 +1,4 @@
-// Refresh Rate Switcher
+// PowerHz
 // Copyright (C) 2026 Noel Chan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -15,7 +15,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace RefreshRateSwitcher
+namespace PowerHz
 {
     internal sealed class TrayApp : ApplicationContext, IAppHost
     {
@@ -30,6 +30,9 @@ namespace RefreshRateSwitcher
 
         readonly ApplyCache _cache = new ApplyCache();
         readonly DisplayCache _displayCache;
+        // Whether a display supports Dynamic refresh rate, per display and resolution. Asking Windows means a
+        // dry-run display change, so it's asked once, and again after waking or when the window opens.
+        readonly Dictionary<string, bool> _drr = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         (int hz, int argb, int size) _iconDrawn;   // what the tray icon currently shows
         int _retries;   // follow-up passes scheduled for failed changes or rates not reported yet
         long _notifyTicks;   // test mode: time spent in Windows showing notifications during one Apply
@@ -39,12 +42,12 @@ namespace RefreshRateSwitcher
         bool _lastAC;
 
         // Signalled by a second launch (e.g. Start Menu shortcut) to open this instance's window
-        public const string ShowMenuEventName = @"Local\RefreshRateSwitcher_ShowMenu";
+        public const string ShowMenuEventName = @"Local\PowerHz_ShowMenu";
         readonly EventWaitHandle _showEvent;
         readonly RegisteredWaitHandle _showWait;
 
         // Signalled by the installer/uninstaller to ask this copy to exit cleanly (installer.nsi uses the same name)
-        public const string ExitEventName = @"Local\RefreshRateSwitcher_Exit";
+        public const string ExitEventName = @"Local\PowerHz_Exit";
         readonly EventWaitHandle _exitEvent;
         readonly RegisteredWaitHandle _exitWait;
         readonly Control _uiInvoker = new Control();
@@ -60,6 +63,7 @@ namespace RefreshRateSwitcher
                 {
                     try { _uiInvoker.BeginInvoke((Action)(() => HandlePowerEvent(mode))); } catch { }
                 });
+            if (_testPower != null) NativeDisplay.DrrLogSink = _testPower.Log;
             _settings = Settings.LoadOrDefaults();
             bool firstRun = _settings.FirstRun;
             _displayCache = new DisplayCache(() =>
@@ -68,7 +72,7 @@ namespace RefreshRateSwitcher
                 // Settings exist as soon as a display is seen, so the menu and window can change them
                 // straight away (not only after the next re-apply)
                 bool changed = _settings.BindKeys(list);
-                changed |= _settings.EnsureDisplays(list, _displayCache.Rates);
+                changed |= _settings.EnsureDisplays(list, _displayCache.Rates, DrrSupported);
                 if (changed) Save();
                 return list;
             }, d => NativeDisplay.GetSupportedRates(d.DeviceName));
@@ -123,6 +127,15 @@ namespace RefreshRateSwitcher
         public List<DisplayInfo> Displays() => _displayCache.Displays();
         public List<int> Rates(DisplayInfo d) => _displayCache.Rates(d);
 
+        public bool DrrSupported(DisplayInfo d)
+        {
+            if (d.DrrOn) return true;
+            if (!NativeDisplay.DrrApiAvailable) return false;
+            string k = $"{d.Key}|{d.Width}x{d.Height}";
+            if (!_drr.TryGetValue(k, out bool ok)) _drr[k] = ok = NativeDisplay.CheckDrrSupport(d.DeviceName);
+            return ok;
+        }
+
         public void SetEnabled(bool on)
         {
             _settings.Enabled = on;
@@ -139,11 +152,12 @@ namespace RefreshRateSwitcher
             Apply("manual", key);
         }
 
-        public void SetRate(string key, bool forAC, int hz)
+        public void SetRate(string key, bool forAC, int hz, bool dynamic = false)
         {
             var ds = _settings.Get(key);
             if (ds == null) return;
-            if (forAC) ds.PluggedInHz = hz; else ds.BatteryHz = hz;
+            if (forAC) { ds.PluggedInHz = hz; ds.PluggedInDynamic = dynamic; }
+            else { ds.BatteryHz = hz; ds.BatteryDynamic = dynamic; }
             Save();
             // Only this display is set again, and only if the rate is for the current power state:
             // a rate picked in Windows for this or another display otherwise stays
@@ -171,6 +185,7 @@ namespace RefreshRateSwitcher
         {
             if (_form == null || _form.IsDisposed)
             {
+                _drr.Clear();   // ask again: e.g. Dynamic refresh rate was turned on in Windows since
                 _form = new SettingsForm(this, about);
                 _form.FormClosed += (s, e) =>
                 {
@@ -208,7 +223,7 @@ namespace RefreshRateSwitcher
             // Resume: some drivers reset the mode after sleep, so re-apply after a short delay.
             // The short wait lets Windows finish reporting the new power source (it often sends 2–3 updates).
             if (mode == PowerModes.StatusChange) Schedule("power status", PowerWaitMs);
-            else if (mode == PowerModes.Resume) { _displayCache.Invalidate(); Schedule("resume", 4000); }
+            else if (mode == PowerModes.Resume) { _displayCache.Invalidate(); _drr.Clear(); Schedule("resume", 4000); }
         }
 
         void OnDisplaySettingsChanged(object sender, EventArgs e)
@@ -270,7 +285,7 @@ namespace RefreshRateSwitcher
             try { displays = Displays(); }
             catch { return; }
 
-            if (_settings.EnsureDisplays(displays, Rates)) Save();
+            if (_settings.EnsureDisplays(displays, Rates, DrrSupported)) Save();
 
             // A newly connected display gets its own retries, even if an earlier one used them all up
             if (displays.Any(d => !_seenKeys.Contains(d.Key))) _retries = 0;
@@ -301,32 +316,37 @@ namespace RefreshRateSwitcher
                 {
                     var ds = _settings.Get(d.Key);
                     if (ds == null || !ds.Managed) continue;
-                    int wanted = ac ? ds.PluggedInHz : ds.BatteryHz;
-                    if (wanted <= 0) { retry = true; continue; }   // driver hasn't reported rates yet
+                    var rates = Rates(d);
+                    var target = RateTarget.For(ds, ac, rates, ds.Dynamic(ac) && DrrSupported(d));
+                    if (target.Hz <= 0) { retry = true; continue; }   // driver hasn't reported rates yet
 
-                    int target = NativeDisplay.Nearest(Rates(d), wanted);
-                    if (displayChange && _cache.Skip(d.Key, d.DeviceName, target, ac)) continue;
+                    if (displayChange && _cache.Skip(d.Key, d.DeviceName, target.Code, ac)) continue;
 
                     string err = null;
-                    if (d.CurrentHz != target)
+                    bool change = !target.IsMet(d);
+                    if (change)
                     {
                         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                        err = NativeDisplay.SetRate(d.DeviceName, target);
+                        err = target.Dynamic ? NativeDisplay.EnableDrr(d.DeviceName, target.Hz, RateTarget.BaseHz(rates))
+                                             : NativeDisplay.SetFixedRate(d.DeviceName, target.Hz);
                         driverTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                         _displayCache.InvalidateDisplays();   // the icon and window should show the new rate
                     }
                     if (err == null)
                     {
-                        _cache.Succeeded(d.Key, d.DeviceName, target, ac);
-                        if (d.CurrentHz != target)
-                            changed.Add(displays.Count > 1 ? $"{d.Name}: {target} Hz" : $"Refresh rate set to {target} Hz");
+                        _cache.Succeeded(d.Key, d.DeviceName, target.Code, ac);
+                        if (change)
+                            changed.Add(displays.Count > 1 ? $"{d.Name}: {target.Text}" : $"Refresh rate set to {target.Text}");
                     }
                     else
                     {
-                        int tries = _cache.Failed(d.Key, d.DeviceName, target, ac);
+                        int tries = _cache.Failed(d.Key, d.DeviceName, target.Code, ac);
                         if (tries < ApplyCache.MaxTries) retry = true;
+                        // Windows wouldn't turn on Dynamic refresh rate: use the fixed rate from now on
+                        // (asked again after waking or when the settings window opens)
+                        if (target.Dynamic) { _drr[$"{d.Key}|{d.Width}x{d.Height}"] = false; retry = true; }
                         if (tries == 1 || !displayChange)   // warn once, not on every retry
-                            Notify("Couldn't change refresh rate", $"{d.Name}: {target} Hz – {err}", ToolTipIcon.Warning, force: true);
+                            Notify("Couldn't change refresh rate", $"{d.Name}: {target.Text} – {err}", ToolTipIcon.Warning, force: true);
                     }
                 }
 
@@ -349,7 +369,7 @@ namespace RefreshRateSwitcher
             {
                 long total = System.Diagnostics.Stopwatch.GetTimestamp() - started, f = System.Diagnostics.Stopwatch.Frequency;
                 _testPower.Log($"applied {reason} in {(total - driverTicks - _notifyTicks) * 1000 / f} ms " +
-                               $"(+{driverTicks * 1000 / f} ms driver, +{_notifyTicks * 1000 / f} ms notification): " + string.Join(", ", displays.Select(d => $"{d.Key}={d.CurrentHz}")) +
+                               $"(+{driverTicks * 1000 / f} ms driver, +{_notifyTicks * 1000 / f} ms notification): " + string.Join(", ", displays.Select(d => $"{d.Key}={d.CurrentHz}{(d.DrrOn ? " dynamic" : "")}")) +
                                (changed.Count > 0 ? " -> " + string.Join("; ", changed) : ""));
             }
         }
@@ -402,11 +422,14 @@ namespace RefreshRateSwitcher
             {
                 var ds = main != null ? _settings.Get(main.Key) : null;
                 second = ds == null || !ds.Managed ? "Display not switched"
-                       : $"Auto: {ds.PluggedInHz} Hz AC / {ds.BatteryHz} Hz battery";
+                       : $"Auto: {Short(ds, true)} AC / {Short(ds, false)} battery";
             }
-            string tip = $"{hz} Hz · {AppInfo.StateName(ac)}\n{second}";
+            string now = main != null && main.DrrOn ? $"Dynamic {hz} Hz" : $"{hz} Hz";
+            string tip = $"{now} · {AppInfo.StateName(ac)}\n{second}";
             _tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;   // .NET Framework limit
         }
+
+        static string Short(DisplaySettings ds, bool ac) => ds.Dynamic(ac) ? $"Dynamic {ds.Hz(ac)}" : $"{ds.Hz(ac)} Hz";
 
         void DrawIcon(int hz, Color bg, int size)
         {

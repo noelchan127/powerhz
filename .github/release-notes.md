@@ -1,19 +1,14 @@
 Windows tray app that sets the display refresh rate automatically when you plug in or unplug.
 
-### What's new in 1.2.4
-- **Faster switching.** The rate now changes about half a second after you plug in or unplug, instead of 1.5–3 seconds.
-- **The tray icon updates straight away**, before the notification appears.
-- **Installer and Task Manager → Startup apps:** if you turned the app off there, upgrading keeps it off (the option shows unticked). Ticking "start with Windows" in the installer really turns it back on.
-- **Identical monitors on different cables** (e.g. one HDMI, one DisplayPort) keep their (1) and (2) names after a restart.
-- **A newly connected monitor** gets its own retries if its driver is slow to report refresh rates.
-- **Copy system info** now says Windows 11 on Windows 11.
+### What's new in 1.3.0
+- **New name: PowerHz** (formerly Refresh Rate Switcher). Installing PowerHz replaces Refresh Rate Switcher: it closes and removes the old app, keeps your "start with Windows" choice, and takes over your settings.
+- **Windows 11 Dynamic refresh rate (DRR).** On screens that support it, each power state can now be set to **Dynamic**: full speed when something on screen moves, a lower rate when nothing does. For example, a fixed 120 Hz when plugged in and Dynamic (120 Hz) on battery. New laptops with DRR get Dynamic on battery by default. The app no longer turns DRR off unless you choose a fixed rate.
+- **Report a problem** link on the About tab, and a bug report form on GitHub. Security problems still go through the private reporting form.
+- About tab: link to all my apps at [noelchan127.github.io](https://noelchan127.github.io/).
 
-Earlier changes are listed in the [previous releases](https://github.com/noelchan127/refresh-rate-switcher/releases).
+Earlier changes are listed in the [previous releases](https://github.com/noelchan127/powerhz/releases).
 
 ### Install
-Download the **RefreshRateSwitcher-Setup** installer below and run it. It installs just for your account (no admin), and upgrading keeps your settings. Windows SmartScreen may warn because the installer isn't code-signed: click **More info**, then **Run anyway**. To check your download, compare it with `SHA256SUMS.txt` (see the README).
+Download the **PowerHz-Setup** installer below and run it. It installs just for your account (no admin), and upgrading keeps your settings. Windows SmartScreen may warn because the installer isn't code-signed: click **More info**, then **Run anyway**. To check your download, compare it with `SHA256SUMS.txt` (see the README).
 
-Requires Windows 10 (1903+) or 11. Not compatible with Windows 11 Dynamic refresh rate (DRR). Licensed under GNU GPL v3 (or later). Problems and suggestions: use the repository's private reporting form (Security tab → Report a vulnerability).
-
-### For the next release
-- About section: new link to all my apps at [noelchan127.github.io](https://noelchan127.github.io/)
+Requires Windows 10 (1903+) or 11; Dynamic refresh rate needs Windows 11 and a screen that supports it. Licensed under GNU GPL v3 (or later). Problems and suggestions: [open an issue](https://github.com/noelchan127/powerhz/issues). Security problems: use the [private reporting form](https://github.com/noelchan127/powerhz/security/advisories/new).

@@ -1,11 +1,11 @@
-// Refresh Rate Switcher
+// PowerHz
 // Copyright (C) 2026 Noel Chan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System;
 using System.Collections.Generic;
 
-namespace RefreshRateSwitcher
+namespace PowerHz
 {
     /// <summary>
     /// Reuses display and refresh-rate queries within one event. Listing the displays takes about

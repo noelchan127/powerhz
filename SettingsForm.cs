@@ -1,4 +1,4 @@
-// Refresh Rate Switcher
+// PowerHz
 // Copyright (C) 2026 Noel Chan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,7 +11,7 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace RefreshRateSwitcher
+namespace PowerHz
 {
     /// <summary>
     /// The settings window. Created only when opened and disposed when closed, so it costs nothing
@@ -42,12 +42,14 @@ namespace RefreshRateSwitcher
             public Label Info;
             public string Title;
             public List<int> Rates;   // what the drop-downs offer
+            public bool Drr;          // …plus Dynamic refresh rate
         }
 
         sealed class RateItem
         {
             public int Hz;
-            public override string ToString() => Hz + " Hz";
+            public bool Dynamic;
+            public override string ToString() => Dynamic ? $"Dynamic ({Hz} Hz)" : Hz + " Hz";
         }
 
         public SettingsForm(IAppHost host, bool about = false, float simulateScale = 1f)
@@ -108,13 +110,13 @@ namespace RefreshRateSwitcher
             general.Controls.Add(gTable);
             _settingsBody.Controls.Add(general);
 
-            _settingsBody.Controls.Add(Wrap("Closing this window keeps Refresh Rate Switcher running in the system tray. " +
+            _settingsBody.Controls.Add(Wrap("Closing this window keeps " + AppInfo.Name + " running in the system tray. " +
                                             "To quit, right-click the tray icon and choose Exit.", grey: true));
 
             // ---------- About tab ----------
             _aboutBody = Column();
             _aboutBody.Controls.Add(new Label { Text = AppInfo.Name, AutoSize = true, Font = _titleFont, Margin = new Padding(3, 0, 3, 0) });
-            _aboutBody.Controls.Add(new Label { Text = "Version " + AppInfo.Version, AutoSize = true, Margin = new Padding(3, 2, 3, 10) });
+            _aboutBody.Controls.Add(new Label { Text = "Version " + AppInfo.Version + " · formerly " + AppInfo.FormerName, AutoSize = true, Margin = new Padding(3, 2, 3, 10) });
             _aboutBody.Controls.Add(new Label { Text = AppInfo.Copyright, AutoSize = true, Margin = new Padding(3, 2, 3, 2) });
             _aboutBody.Controls.Add(Link("Made by ", AppInfo.Author, "", AppInfo.AuthorUrl));
             _aboutBody.Controls.Add(Link("More apps: ", "noelchan127.github.io", "", AppInfo.HomeUrl));
@@ -125,7 +127,8 @@ namespace RefreshRateSwitcher
                                          "You may share and modify it under the licence terms.", grey: true));
             _aboutBody.Controls.Add(Link("Updates: ", "download the latest version", "", AppInfo.ReleasesUrl, top: 10));
             _aboutBody.Controls.Add(Link("Source code: ", "GitHub", "", AppInfo.RepoUrl));
-            _aboutBody.Controls.Add(Link("Found a problem? ", "Report it privately", " on GitHub", AppInfo.ReportUrl));
+            _aboutBody.Controls.Add(Link("Found a problem or have an idea? ", "Report it on GitHub", "", AppInfo.IssuesUrl));
+            _aboutBody.Controls.Add(Link("Security problem? ", "Report it privately", "", AppInfo.SecurityUrl));
             _aboutBody.Controls.Add(Wrap("The app never connects to the internet. Links open in your browser, " +
                                          "and updates are installed by running the new installer.", grey: true));
             var copy = new Button { Text = "Copy system info", AutoSize = true, Margin = new Padding(3, 10, 3, 0) };
@@ -258,13 +261,20 @@ namespace RefreshRateSwitcher
                 row.Battery = RateCombo();
                 var rates = _host.Rates(d);
                 row.Rates = rates.ToList();
+                row.Drr = rates.Count > 0 && _host.DrrSupported(d);
+                if (row.Drr)
+                {
+                    row.AC.Items.Add(new RateItem { Hz = rates.Max(), Dynamic = true });
+                    row.Battery.Items.Add(new RateItem { Hz = rates.Max(), Dynamic = true });
+                }
                 foreach (var hz in rates.OrderByDescending(r => r))
                 {
                     row.AC.Items.Add(new RateItem { Hz = hz });
                     row.Battery.Items.Add(new RateItem { Hz = hz });
                 }
-                row.AC.SelectedIndexChanged += (s, e) => { if (!_loading && row.AC.SelectedItem is RateItem r) _host.SetRate(key, true, r.Hz); };
-                row.Battery.SelectedIndexChanged += (s, e) => { if (!_loading && row.Battery.SelectedItem is RateItem r) _host.SetRate(key, false, r.Hz); };
+                FitCombo(row.AC); FitCombo(row.Battery);
+                row.AC.SelectedIndexChanged += (s, e) => { if (!_loading && row.AC.SelectedItem is RateItem r) _host.SetRate(key, true, r.Hz, r.Dynamic); };
+                row.Battery.SelectedIndexChanged += (s, e) => { if (!_loading && row.Battery.SelectedItem is RateItem r) _host.SetRate(key, false, r.Hz, r.Dynamic); };
 
                 t.Controls.Add(new Label { Text = "Plugged in:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
                 t.Controls.Add(row.AC, 1, 1);
@@ -281,6 +291,18 @@ namespace RefreshRateSwitcher
                 _rows[key] = row;
             }
             _displaysPanel.ResumeLayout(true);
+        }
+
+        // Wide enough for its longest entry, e.g. "Dynamic (165 Hz)" (sizes are at 100% scaling, like RateCombo)
+        void FitCombo(ComboBox c)
+        {
+            int widest = 0;
+            float screenDpi = 96f;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) screenDpi = g.DpiX;   // text is measured at the screen's DPI
+            using (var f = new Font(SystemFonts.MessageBoxFont.FontFamily, 9f))
+                foreach (var it in c.Items) widest = Math.Max(widest, TextRenderer.MeasureText(it.ToString(), f).Width);
+            widest = (int)Math.Ceiling(widest * 96f / screenDpi);
+            c.Width = Math.Max(c.Width, widest + 17 + 12);   // arrow button and padding
         }
 
         static string BoxTitle(DisplayInfo d, int count) => d.Name + (d.IsPrimary && count > 1 ? "  (primary)" : "");
@@ -308,29 +330,31 @@ namespace RefreshRateSwitcher
                     bool hasRates = row.AC.Items.Count > 0;
                     // Rates can be chosen while auto-switch is off, ready for when it's turned on
                     row.AC.Enabled = row.Battery.Enabled = managed && hasRates;
-                    if (!row.AC.DroppedDown) Select(row.AC, ds?.PluggedInHz ?? 0);
-                    if (!row.Battery.DroppedDown) Select(row.Battery, ds?.BatteryHz ?? 0);
+                    if (!row.AC.DroppedDown) Select(row.AC, ds?.PluggedInHz ?? 0, row.Drr && ds != null && ds.PluggedInDynamic);
+                    if (!row.Battery.DroppedDown) Select(row.Battery, ds?.BatteryHz ?? 0, row.Drr && ds != null && ds.BatteryDynamic);
 
-                    int wanted = ds == null ? 0 : (ac ? ds.PluggedInHz : ds.BatteryHz);
-                    int target = wanted > 0 ? NativeDisplay.Nearest(row.Rates, wanted) : 0;
+                    var target = RateTarget.For(ds, ac, row.Rates, row.Drr);
                     string state = !hasRates ? "no refresh rates reported by the driver"
                                  : !managed ? "not switched"
                                  : !s.Enabled ? "auto-switch is off"
-                                 : target > 0 && d.CurrentHz != target
-                                     ? $"changed outside this app; {target} Hz at the next plug-in or unplug"
+                                 : target.Hz > 0 && !target.IsMet(d)
+                                     ? $"changed outside this app; {target.Text} at the next plug-in or unplug"
                                  : "using the " + (ac ? "plugged-in" : "battery") + " rate";
-                    row.Info.Text = $"Now {d.CurrentHz} Hz at {d.Width} × {d.Height} · {state}";
+                    string now = d.DrrOn ? $"Dynamic (up to {Math.Round(d.PhysicalHz > 0 ? d.PhysicalHz : d.CurrentHz)} Hz)" : $"{d.CurrentHz} Hz";
+                    row.Info.Text = $"Now {now} at {d.Width} × {d.Height} · {state}";
                 }
             }
             finally { _loading = false; }
         }
 
-        static void Select(ComboBox c, int hz)
+        static void Select(ComboBox c, int hz, bool dynamic)
         {
             var items = c.Items.Cast<RateItem>().ToList();
             if (items.Count == 0 || hz <= 0) { c.SelectedIndex = -1; return; }
-            int nearest = NativeDisplay.Nearest(items.Select(i => i.Hz).ToList(), hz);
-            c.SelectedIndex = items.FindIndex(i => i.Hz == nearest);
+            if (dynamic && items.Any(i => i.Dynamic)) { c.SelectedIndex = items.FindIndex(i => i.Dynamic); return; }
+            var fixedRates = items.Where(i => !i.Dynamic).ToList();
+            int nearest = NativeDisplay.Nearest(fixedRates.Select(i => i.Hz).ToList(), hz);
+            c.SelectedIndex = items.FindIndex(i => !i.Dynamic && i.Hz == nearest);
         }
 
         /// <summary>Called by the app after power, display or setting changes.</summary>
@@ -342,7 +366,8 @@ namespace RefreshRateSwitcher
             // (resolution changed, or a driver that had no rates has reported them since)
             bool sameDisplays = displays.Count == _rows.Count && displays.All(d => _rows.ContainsKey(d.Key)) &&
                                 displays.All(d => _rows[d.Key].Title == BoxTitle(d, displays.Count) &&
-                                                  _rows[d.Key].Rates.SequenceEqual(_host.Rates(d)));
+                                                  _rows[d.Key].Rates.SequenceEqual(_host.Rates(d)) &&
+                                                  _rows[d.Key].Drr == (_host.Rates(d).Count > 0 && _host.DrrSupported(d)));
             if (!sameDisplays)
             {
                 SuspendLayout();
@@ -412,6 +437,8 @@ namespace RefreshRateSwitcher
                 ? productName.Replace("Windows 10", "Windows 11") : productName;
         }
 
+        static string Setting(DisplaySettings ds, bool ac) => ds.Dynamic(ac) ? $"Dynamic ({ds.Hz(ac)} Hz)" : $"{ds.Hz(ac)} Hz";
+
         internal static string DiagnosticText(IAppHost host)
         {
             var sb = new StringBuilder();
@@ -434,8 +461,18 @@ namespace RefreshRateSwitcher
                 sb.AppendLine($"- {d.Name} [{d.ShortDeviceName}{(d.IsInternal ? ", built-in" : "")}{(d.IsPrimary ? ", primary" : "")}] " +
                               $"{d.Width}x{d.Height} @ {d.CurrentHz} Hz, tech {d.OutputTech}, id {d.Key}");
                 sb.AppendLine($"  rates: {string.Join(", ", host.Rates(d))}");
+                bool drr = false;
+                try { drr = host.DrrSupported(d); } catch { }
+                sb.AppendLine($"  dynamic refresh rate: {(d.DrrOn ? "on" : "off")}, {(drr ? "supported" : "not supported")}; " +
+                              $"physical {d.PhysicalHz:0.##} Hz, virtual {d.VirtualHz:0.##} Hz, path flags 0x{d.PathFlags:X}");
                 sb.AppendLine(ds == null ? "  settings: none"
-                    : $"  settings: {(ds.Managed ? "switched" : "not switched")}, plugged in {ds.PluggedInHz} Hz, battery {ds.BatteryHz} Hz");
+                    : $"  settings: {(ds.Managed ? "switched" : "not switched")}, plugged in {Setting(ds, true)}, battery {Setting(ds, false)}");
+            }
+            var log = NativeDisplay.DrrLog;
+            if (log.Count > 0)
+            {
+                sb.AppendLine("Dynamic refresh rate log:");
+                foreach (var line in log) sb.AppendLine("  " + line);
             }
             return sb.ToString();
         }

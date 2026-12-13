@@ -1,4 +1,4 @@
-// Refresh Rate Switcher
+// PowerHz
 // Copyright (C) 2026 Noel Chan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -8,7 +8,7 @@ using System.Linq;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace RefreshRateSwitcher
+namespace PowerHz
 {
     /// <summary>Settings for one monitor, keyed by <see cref="DisplayInfo.Key"/>.</summary>
     internal sealed class DisplaySettings
@@ -18,17 +18,25 @@ namespace RefreshRateSwitcher
         public bool Managed;         // false = leave this display alone
         public int PluggedInHz;      // 0 = not chosen
         public int BatteryHz;        // 0 = not chosen yet (e.g. the driver hadn't reported its rates)
+        // Windows 11 Dynamic refresh rate for that power state, up to the display's highest rate.
+        // The Hz value is kept too: it's used if Dynamic isn't available (e.g. on another PC or Windows 10).
+        public bool PluggedInDynamic, BatteryDynamic;
         public string Port = "";     // external monitors: port last seen on, e.g. "t10c1" ("" = unknown)
+
+        public int Hz(bool ac) => ac ? PluggedInHz : BatteryHz;
+        public bool Dynamic(bool ac) => ac ? PluggedInDynamic : BatteryDynamic;
     }
 
-    /// <summary>Settings stored per-user in HKCU\Software\RefreshRateSwitcher.</summary>
+    /// <summary>Settings stored per-user in HKCU\Software\PowerHz (moved from HKCU\Software\RefreshRateSwitcher, the app's old name).</summary>
     internal sealed class Settings
     {
         // Overridable so --selftest can use a scratch key and never touch real settings
-        public static string KeyPath = @"Software\RefreshRateSwitcher";
+        public static string KeyPath = @"Software\PowerHz";
+        // Where Refresh Rate Switcher (this app's name up to 1.2.4) kept them: moved on first start
+        public static string LegacyKeyPath = @"Software\RefreshRateSwitcher";
         const string DisplaysSub = "Displays";
         const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string RunValueName = "RefreshRateSwitcher";
+        const string RunValueName = "PowerHz";
         // Windows' own on/off switch for startup apps (Task Manager → Startup apps, Settings → Apps → Startup)
         const string ApprovedKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         public const string BackgroundArg = "--background";
@@ -49,6 +57,9 @@ namespace RefreshRateSwitcher
 
         public static Settings Load()
         {
+            try { MigrateLegacyKey(); }
+            catch (Exception ex) { Program.LogError(ex); }   // the old settings stay where they were
+
             var s = new Settings();
             using (var k = Registry.CurrentUser.OpenSubKey(KeyPath))
             {
@@ -75,6 +86,8 @@ namespace RefreshRateSwitcher
                                         Managed = ReadInt(e, "Managed", 0) != 0,
                                         PluggedInHz = ReadInt(e, "PluggedInHz", 0),
                                         BatteryHz = ReadInt(e, "BatteryHz", 0),
+                                        PluggedInDynamic = ReadInt(e, "PluggedInDynamic", 0) != 0,
+                                        BatteryDynamic = ReadInt(e, "BatteryDynamic", 0) != 0,
                                     };
                                     // 1.2.0/1.2.1 didn't save the port, but put it in the ID of identical monitors
                                     ds.Port = (e.GetValue("Port") as string) ?? PortFromKey(ds.Key);
@@ -95,6 +108,43 @@ namespace RefreshRateSwitcher
                 }
             }
             return s;
+        }
+
+        /// <summary>
+        /// Moves settings saved under the app's old name (Refresh Rate Switcher, up to 1.2.4) to its
+        /// own key, once: only if there are no settings under the new name yet. The old key is removed
+        /// only after everything was copied; if copying fails, the partial copy is removed instead and
+        /// the old settings stay, to be tried again next time. Returns true if settings were moved.
+        /// </summary>
+        internal static bool MigrateLegacyKey()
+        {
+            using (var current = Registry.CurrentUser.OpenSubKey(KeyPath))
+                if (current != null) return false;
+            using (var old = Registry.CurrentUser.OpenSubKey(LegacyKeyPath))
+            {
+                if (old == null) return false;
+                try
+                {
+                    using (var dest = Registry.CurrentUser.CreateSubKey(KeyPath)) CopyTree(old, dest);
+                }
+                catch
+                {
+                    try { Registry.CurrentUser.DeleteSubKeyTree(KeyPath, false); } catch { }
+                    throw;
+                }
+            }
+            Registry.CurrentUser.DeleteSubKeyTree(LegacyKeyPath, false);
+            return true;
+        }
+
+        static void CopyTree(RegistryKey from, RegistryKey to)
+        {
+            foreach (var name in from.GetValueNames())
+                to.SetValue(name, from.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames), from.GetValueKind(name));
+            foreach (var sub in from.GetSubKeyNames())
+                using (var f = from.OpenSubKey(sub))
+                using (var t = to.CreateSubKey(sub))
+                    if (f != null) CopyTree(f, t);
         }
 
         /// <summary>A number from the registry; a missing, damaged or hand-edited value gives the default.</summary>
@@ -139,6 +189,8 @@ namespace RefreshRateSwitcher
                             e.SetValue("Managed", ds.Managed ? 1 : 0, RegistryValueKind.DWord);
                             e.SetValue("PluggedInHz", ds.PluggedInHz, RegistryValueKind.DWord);
                             e.SetValue("BatteryHz", ds.BatteryHz, RegistryValueKind.DWord);
+                            e.SetValue("PluggedInDynamic", ds.PluggedInDynamic ? 1 : 0, RegistryValueKind.DWord);
+                            e.SetValue("BatteryDynamic", ds.BatteryDynamic ? 1 : 0, RegistryValueKind.DWord);
                             e.SetValue("Port", ds.Port ?? "", RegistryValueKind.String);
                         }
                     }
@@ -239,13 +291,16 @@ namespace RefreshRateSwitcher
         /// Creates settings for displays seen for the first time. Returns true if anything was added.
         ///  - 1.1.x settings are carried over to the display that version controlled.
         ///  - New built-in panels (or the main display of a PC without one) are switched automatically:
-        ///    highest rate when plugged in, 60 Hz (or the lowest rate) on battery.
+        ///    highest rate when plugged in, 60 Hz (or the lowest rate) on battery. A display that supports
+        ///    Windows 11 Dynamic refresh rate gets Dynamic on battery instead: smooth when something moves,
+        ///    a low rate when nothing does.
         ///  - New external monitors get the same suggested rates but are left alone until ticked,
         ///    so plugging in a monitor never changes its rate unexpectedly.
         ///  - A rate still 0 (the driver reported no rates yet, e.g. right after docking or waking)
         ///    is filled in once rates are reported. A rate that was chosen is never replaced.
         /// </summary>
-        public bool EnsureDisplays(List<DisplayInfo> displays, Func<DisplayInfo, List<int>> ratesFor)
+        public bool EnsureDisplays(List<DisplayInfo> displays, Func<DisplayInfo, List<int>> ratesFor,
+                                   Func<DisplayInfo, bool> drrFor = null)
         {
             bool changed = false;
             DisplayInfo legacyTarget = _hasLegacy ? NativeDisplay.ResolveLegacy(displays, _legacyDisplay) : null;
@@ -265,7 +320,12 @@ namespace RefreshRateSwitcher
                         if (late.Count > 0)
                         {
                             if (existing.PluggedInHz <= 0) existing.PluggedInHz = late.Max();
-                            if (existing.BatteryHz <= 0) existing.BatteryHz = SuggestedBattery(late);
+                            if (existing.BatteryHz <= 0)
+                            {
+                                bool dyn = drrFor != null && drrFor(d);
+                                existing.BatteryHz = dyn ? late.Max() : SuggestedBattery(late);
+                                existing.BatteryDynamic |= dyn;
+                            }
                             changed = true;
                         }
                     }
@@ -281,6 +341,11 @@ namespace RefreshRateSwitcher
                     BatteryHz = rates.Count > 0 ? SuggestedBattery(rates) : 0,
                     Port = d.IsEdidExternal ? d.Port : "",
                 };
+                if (rates.Count > 0 && drrFor != null && drrFor(d))
+                {
+                    ds.BatteryDynamic = true;
+                    ds.BatteryHz = rates.Max();
+                }
 
                 if (legacyTarget != null && d == legacyTarget)
                 {

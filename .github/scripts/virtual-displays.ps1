@@ -1,4 +1,4 @@
-# Refresh Rate Switcher – virtual monitors for CI (GitHub Actions Windows runners only)
+# PowerHz – virtual monitors for CI (GitHub Actions Windows runners only)
 # Copyright (C) 2026 Noel Chan
 # SPDX-License-Identifier: GPL-3.0-or-later
 #

@@ -1,4 +1,4 @@
-// Refresh Rate Switcher
+// PowerHz
 // Copyright (C) 2026 Noel Chan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,7 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 
-namespace RefreshRateSwitcher
+namespace PowerHz
 {
     internal sealed class DisplayInfo
     {
@@ -24,6 +24,13 @@ namespace RefreshRateSwitcher
         public uint Connector;
         public int OutputTech;
         public string MonitorPath = "";
+
+        // Windows 11 Dynamic refresh rate (DRR), from the CCD API. Physical = the rate the panel is
+        // driven at; virtual = the desktop's base rate, which Windows raises to the physical rate when
+        // something moves. Without DRR both are the same. 0 = not reported.
+        public bool DrrOn;
+        public double PhysicalHz, VirtualHz;
+        public uint PathFlags;
 
         public string ShortDeviceName => (DeviceName ?? "").Replace(@"\\.\", "");
 
@@ -94,8 +101,20 @@ namespace RefreshRateSwitcher
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern bool EnumDisplayDevices(string device, uint devNum, ref DISPLAY_DEVICE dd, uint flags);
 
-        // ---------------- user32: CCD API (to find the built-in panel) ----------------
+        // ---------------- user32: CCD API (built-in panel, monitor IDs, Dynamic refresh rate) ----------------
         const uint QDC_ONLY_ACTIVE_PATHS = 2;
+        const uint QDC_VIRTUAL_MODE_AWARE = 0x10;
+        const uint QDC_VIRTUAL_REFRESH_RATE_AWARE = 0x40;          // Windows 11
+        const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x20;
+        const uint SDC_VALIDATE = 0x40;
+        const uint SDC_APPLY = 0x80;
+        const uint SDC_SAVE_TO_DATABASE = 0x200;
+        const uint SDC_ALLOW_CHANGES = 0x400;
+        const uint SDC_VIRTUAL_MODE_AWARE = 0x8000;
+        const uint SDC_VIRTUAL_REFRESH_RATE_AWARE = 0x20000;       // Windows 11
+        const uint DISPLAYCONFIG_PATH_ACTIVE = 0x1;
+        internal const uint DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE = 0x10;   // "Dynamic refresh rate" is on
+        const int DISPLAYCONFIG_MODE_INFO_TYPE_TARGET = 2;
         const int ERROR_INSUFFICIENT_BUFFER = 122;
         const int DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
         const int DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
@@ -122,8 +141,17 @@ namespace RefreshRateSwitcher
         [StructLayout(LayoutKind.Sequential)]
         struct DISPLAYCONFIG_PATH_INFO { public DISPLAYCONFIG_PATH_SOURCE_INFO source; public DISPLAYCONFIG_PATH_TARGET_INFO target; public uint flags; }
 
-        [StructLayout(LayoutKind.Sequential, Size = 64)]
-        struct DISPLAYCONFIG_MODE_INFO { public int infoType; public uint id; public LUID adapterId; }
+        // Header, then a union: the target mode's video signal (for its vSync rate) or the source mode
+        [StructLayout(LayoutKind.Explicit, Size = 64)]
+        struct DISPLAYCONFIG_MODE_INFO
+        {
+            [FieldOffset(0)] public int infoType;
+            [FieldOffset(4)] public uint id;
+            [FieldOffset(8)] public LUID adapterId;
+            [FieldOffset(16)] public ulong pixelRate;
+            [FieldOffset(32)] public uint vSyncNum;
+            [FieldOffset(36)] public uint vSyncDen;
+        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct DISPLAYCONFIG_SOURCE_DEVICE_NAME
@@ -148,6 +176,7 @@ namespace RefreshRateSwitcher
         [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint numPaths, [Out] DISPLAYCONFIG_PATH_INFO[] paths, ref uint numModes, [Out] DISPLAYCONFIG_MODE_INFO[] modes, IntPtr topologyId);
         [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DEVICE_NAME request);
         [DllImport("user32.dll", EntryPoint = "DisplayConfigGetDeviceInfo")] static extern int DisplayConfigGetTargetInfo(ref DISPLAYCONFIG_TARGET_DEVICE_NAME request);
+        [DllImport("user32.dll")] static extern int SetDisplayConfig(uint numPaths, [In] DISPLAYCONFIG_PATH_INFO[] paths, uint numModes, [In] DISPLAYCONFIG_MODE_INFO[] modes, uint flags);
 
         /// <summary>Struct sizes as Windows expects them (checked by --selftest).</summary>
         internal static string StructSizeReport() =>
@@ -169,6 +198,8 @@ namespace RefreshRateSwitcher
             public uint Connector;
             public int Tech;
             public string Friendly = "", Path = "";
+            public uint Flags;
+            public double VirtualHz, PhysicalHz;
         }
 
         static bool IsInternalTech(int tech) =>
@@ -181,31 +212,21 @@ namespace RefreshRateSwitcher
             var result = new Dictionary<string, List<TargetInfo>>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                // The display setup can change between the two calls (docking, plugging in, waking):
-                // Windows then says the buffers are too small, so ask for the sizes again
-                DISPLAYCONFIG_PATH_INFO[] paths = null;
-                uint np = 0, nm = 0;
-                for (int attempt = 0; ; attempt++)
+                var c = Query(DrrApiAvailable);
+                if (c == null) return result;
+                var paths = c.Paths;
+                for (int i = 0; i < paths.Length; i++)
                 {
-                    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0) return result;
-                    paths = new DISPLAYCONFIG_PATH_INFO[np];
-                    var modes = new DISPLAYCONFIG_MODE_INFO[nm];
-                    int r = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero);
-                    if (r == 0) break;
-                    if (r != ERROR_INSUFFICIENT_BUFFER || attempt >= 4) return result;
-                }
-                for (int i = 0; i < np; i++)
-                {
-                    var src = new DISPLAYCONFIG_SOURCE_DEVICE_NAME
-                    {
-                        type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                        size = Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DEVICE_NAME)),
-                        adapterId = paths[i].source.adapterId,
-                        id = paths[i].source.id
-                    };
-                    if (DisplayConfigGetDeviceInfo(ref src) != 0 || string.IsNullOrEmpty(src.viewGdiDeviceName)) continue;
+                    string gdi = SourceName(paths[i]);
+                    if (string.IsNullOrEmpty(gdi)) continue;
 
-                    var t = new TargetInfo { Tech = paths[i].target.outputTechnology };
+                    var t = new TargetInfo
+                    {
+                        Tech = paths[i].target.outputTechnology,
+                        Flags = paths[i].flags,
+                        VirtualHz = Hz(paths[i].target.refreshNum, paths[i].target.refreshDen),
+                        PhysicalHz = c.PhysicalHz(i),
+                    };
                     var tgt = new DISPLAYCONFIG_TARGET_DEVICE_NAME
                     {
                         type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
@@ -225,13 +246,259 @@ namespace RefreshRateSwitcher
                     }
                     t.Internal = IsInternalTech(t.Tech);
 
-                    if (!result.TryGetValue(src.viewGdiDeviceName, out var list))
-                        result[src.viewGdiDeviceName] = list = new List<TargetInfo>();
+                    if (!result.TryGetValue(gdi, out var list))
+                        result[gdi] = list = new List<TargetInfo>();
                     list.Add(t);
                 }
             }
             catch { /* CCD API unavailable – displays fall back to GDI names */ }
             return result;
+        }
+
+        // ---------------- display configuration (CCD) and Windows 11 Dynamic refresh rate ----------------
+
+        /// <summary>Windows 11 (build 22000+): the only version with Dynamic refresh rate and its API flags.</summary>
+        internal static bool DrrApiAvailable
+        {
+            get
+            {
+                var v = Environment.OSVersion.Version;
+                return Environment.OSVersion.Platform == PlatformID.Win32NT && v.Major >= 10 && v.Build >= 22000;
+            }
+        }
+
+        static double Hz(uint num, uint den) => den == 0 ? 0 : (double)num / den;
+
+        /// <summary>One snapshot of the active display paths and their modes.</summary>
+        sealed class Config
+        {
+            public DISPLAYCONFIG_PATH_INFO[] Paths;
+            public DISPLAYCONFIG_MODE_INFO[] Modes;
+            public bool VirtualAware;   // asked with the Windows 11 flags: mode indexes are split in two halves
+
+            /// <summary>Index of a path's target mode (its physical signal), or -1.</summary>
+            public int TargetModeIndex(int path)
+            {
+                uint idx = Paths[path].target.modeInfoIdx;
+                if (VirtualAware) idx >>= 16;   // high half: targetModeInfoIdx (low half: desktop image mode)
+                return idx < Modes.Length && Modes[idx].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET ? (int)idx : -1;
+            }
+
+            public double PhysicalHz(int path)
+            {
+                int m = TargetModeIndex(path);
+                return m < 0 ? 0 : Hz(Modes[m].vSyncNum, Modes[m].vSyncDen);
+            }
+        }
+
+        /// <summary>
+        /// Reads the active display configuration. With virtualAware (Windows 11 only), Windows reports
+        /// Dynamic refresh rate; if it refuses those flags, the plain query is used. Null on failure.
+        /// The setup can change between the two calls (docking, plugging in, waking): Windows then says
+        /// the buffers are too small, so the sizes are asked again.
+        /// </summary>
+        static Config Query(bool virtualAware)
+        {
+            uint flags = QDC_ONLY_ACTIVE_PATHS | (virtualAware ? QDC_VIRTUAL_MODE_AWARE | QDC_VIRTUAL_REFRESH_RATE_AWARE : 0);
+            for (int attempt = 0; ; attempt++)
+            {
+                int r = GetDisplayConfigBufferSizes(flags, out uint np, out uint nm);
+                if (r == 0)
+                {
+                    var paths = new DISPLAYCONFIG_PATH_INFO[np];
+                    var modes = new DISPLAYCONFIG_MODE_INFO[nm];
+                    r = QueryDisplayConfig(flags, ref np, paths, ref nm, modes, IntPtr.Zero);
+                    if (r == 0)
+                    {
+                        Array.Resize(ref paths, (int)np);
+                        Array.Resize(ref modes, (int)nm);
+                        return new Config { Paths = paths, Modes = modes, VirtualAware = virtualAware };
+                    }
+                }
+                if (r == ERROR_INSUFFICIENT_BUFFER && attempt < 4) continue;
+                return virtualAware ? Query(false) : null;
+            }
+        }
+
+        static string SourceName(DISPLAYCONFIG_PATH_INFO p)
+        {
+            var src = new DISPLAYCONFIG_SOURCE_DEVICE_NAME
+            {
+                type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size = Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DEVICE_NAME)),
+                adapterId = p.source.adapterId,
+                id = p.source.id
+            };
+            return DisplayConfigGetDeviceInfo(ref src) == 0 ? src.viewGdiDeviceName : null;
+        }
+
+        /// <summary>The active paths showing this GDI display (more than one when duplicated).</summary>
+        static List<int> PathsFor(Config c, string deviceName)
+        {
+            var list = new List<int>();
+            for (int i = 0; i < c.Paths.Length; i++)
+                if ((c.Paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE) != 0 &&
+                    string.Equals(SourceName(c.Paths[i]), deviceName, StringComparison.OrdinalIgnoreCase))
+                    list.Add(i);
+            return list;
+        }
+
+        static bool Boosted(Config c, List<int> idx) => idx.Count > 0 && idx.All(i => (c.Paths[i].flags & DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE) != 0);
+        static bool NotBoosted(Config c, List<int> idx) => idx.All(i => (c.Paths[i].flags & DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE) == 0);
+
+        const uint SetBase = SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | SDC_VIRTUAL_REFRESH_RATE_AWARE;
+
+        static int Set(Config c, uint flags) =>
+            SetDisplayConfig((uint)c.Paths.Length, c.Paths, (uint)c.Modes.Length, c.Modes, SetBase | flags);
+
+        // What the app did with Dynamic refresh rate, for "Copy system info" (and the CI test log).
+        // Windows documents DRR only briefly, so this is how a problem on a real laptop can be understood.
+        static readonly List<string> _drrLog = new List<string>();
+        internal static Action<string> DrrLogSink;
+        internal static IReadOnlyList<string> DrrLog { get { lock (_drrLog) return _drrLog.ToList(); } }
+
+        static void Log(string line)
+        {
+            line = $"{DateTime.Now:HH:mm:ss} {line}";
+            lock (_drrLog)
+            {
+                _drrLog.Add(line);
+                if (_drrLog.Count > 40) _drrLog.RemoveAt(0);
+            }
+            try { DrrLogSink?.Invoke("DRR " + line); } catch { }
+        }
+
+        static string Describe(Config c, List<int> idx) => string.Join("; ", idx.Select(i =>
+            $"flags 0x{c.Paths[i].flags:X} virtual {c.Paths[i].target.refreshNum}/{c.Paths[i].target.refreshDen} physical " +
+            (c.TargetModeIndex(i) >= 0 ? $"{c.Modes[c.TargetModeIndex(i)].vSyncNum}/{c.Modes[c.TargetModeIndex(i)].vSyncDen}" : "?")));
+
+        /// <summary>
+        /// Whether Windows can turn on Dynamic refresh rate for this display: it's on already, or Windows
+        /// accepts it in a dry run (SDC_VALIDATE, nothing changes). Windows 11 only.
+        /// </summary>
+        public static bool CheckDrrSupport(string deviceName)
+        {
+            if (!DrrApiAvailable) return false;
+            try
+            {
+                var c = Query(true);
+                if (c == null || !c.VirtualAware) return false;
+                var idx = PathsFor(c, deviceName);
+                if (idx.Count == 0) return false;
+                if (idx.Any(i => (c.Paths[i].flags & DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE) != 0)) return true;
+                foreach (int i in idx) c.Paths[i].flags |= DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE;
+                int r = Set(c, SDC_VALIDATE);
+                Log($"{Short(deviceName)} support check: Windows answered {r} ({(r == 0 ? "supported" : "not supported")})");
+                return r == 0;
+            }
+            catch (Exception ex) { Log($"{Short(deviceName)} support check failed: {ex.Message}"); return false; }
+        }
+
+        static string Short(string deviceName) => (deviceName ?? "").Replace(@"\\.\", "");
+
+        /// <summary>
+        /// Turns on Dynamic refresh rate ("Dynamic (maxHz)" in Windows Settings): the panel runs at up to
+        /// maxHz and Windows lowers it (to about baseHz) when nothing on screen moves. First sets the
+        /// fixed maxHz the usual way if needed. Windows documents only the on/off flag, so a few ways of
+        /// asking are tried, each one checked with a dry run first and confirmed by reading it back.
+        /// Returns null on success, otherwise an error description.
+        /// </summary>
+        public static string EnableDrr(string deviceName, int maxHz, int baseHz)
+        {
+            if (!DrrApiAvailable) return "Dynamic refresh rate needs Windows 11.";
+            try
+            {
+                if (GetCurrentRate(deviceName) != maxHz)
+                {
+                    var c0 = Query(true);
+                    var i0 = c0 == null ? new List<int>() : PathsFor(c0, deviceName);
+                    if (!(c0 != null && c0.VirtualAware && Boosted(c0, i0)))
+                    {
+                        string err = SetRate(deviceName, maxHz);
+                        if (err != null) return err;
+                    }
+                }
+                var codes = new List<string>();
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    var c = Query(true);
+                    if (c == null || !c.VirtualAware) return "Windows didn't report Dynamic refresh rate for this display.";
+                    var idx = PathsFor(c, deviceName);
+                    if (idx.Count == 0) return "Display not found.";
+                    if (Boosted(c, idx)) return null;
+                    if (attempt == 0) Log($"{Short(deviceName)} turn on Dynamic {maxHz} Hz, before: {Describe(c, idx)}");
+
+                    uint extra = 0;
+                    foreach (int i in idx)
+                    {
+                        c.Paths[i].flags |= DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE;
+                        // 2nd try: also give the desktop's base rate. 3rd: let Windows adjust the rest.
+                        if (attempt == 1 && baseHz > 0) { c.Paths[i].target.refreshNum = (uint)baseHz; c.Paths[i].target.refreshDen = 1; }
+                    }
+                    if (attempt == 2) extra = SDC_ALLOW_CHANGES;
+
+                    int v = Set(c, SDC_VALIDATE | extra);
+                    int r = v == 0 ? Set(c, SDC_APPLY | SDC_SAVE_TO_DATABASE | extra) : -1;
+                    var after = Query(true);
+                    var idx2 = after == null ? new List<int>() : PathsFor(after, deviceName);
+                    bool ok = after != null && after.VirtualAware && Boosted(after, idx2);
+                    Log($"{Short(deviceName)} try {attempt + 1}: check {v}, apply {(v == 0 ? r.ToString() : "skipped")}, " +
+                        $"now {(after == null ? "?" : Describe(after, idx2))} → {(ok ? "on" : "not on")}");
+                    if (ok) return null;
+                    codes.Add(v != 0 ? $"check {v}" : $"apply {r}");
+                }
+                return "Windows didn't turn on Dynamic refresh rate (" + string.Join(", ", codes) + ").";
+            }
+            catch (Exception ex) { Log($"{Short(deviceName)} turning on failed: {ex.Message}"); return "Couldn't turn on Dynamic refresh rate: " + ex.Message; }
+        }
+
+        /// <summary>
+        /// Turns off Dynamic refresh rate if it's on, then sets the fixed rate. Returns null on success.
+        /// </summary>
+        public static string SetFixedRate(string deviceName, int hz)
+        {
+            if (DrrApiAvailable)
+            {
+                string err = DisableDrr(deviceName);
+                if (err != null) return err;
+            }
+            return SetRate(deviceName, hz);
+        }
+
+        static string DisableDrr(string deviceName)
+        {
+            try
+            {
+                var codes = new List<string>();
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    var c = Query(true);
+                    if (c == null || !c.VirtualAware) return null;   // can't be on
+                    var idx = PathsFor(c, deviceName);
+                    if (NotBoosted(c, idx)) return null;
+                    if (attempt == 0) Log($"{Short(deviceName)} turn off Dynamic, before: {Describe(c, idx)}");
+
+                    uint extra = attempt == 2 ? SDC_ALLOW_CHANGES : 0;
+                    foreach (int i in idx)
+                    {
+                        c.Paths[i].flags &= ~DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE;
+                        // 2nd try: also make the desktop rate the panel's rate again
+                        int m = c.TargetModeIndex(i);
+                        if (attempt == 1 && m >= 0) { c.Paths[i].target.refreshNum = c.Modes[m].vSyncNum; c.Paths[i].target.refreshDen = c.Modes[m].vSyncDen; }
+                    }
+                    int v = Set(c, SDC_VALIDATE | extra);
+                    int r = v == 0 ? Set(c, SDC_APPLY | SDC_SAVE_TO_DATABASE | extra) : -1;
+                    var after = Query(true);
+                    var idx2 = after == null ? new List<int>() : PathsFor(after, deviceName);
+                    bool ok = after != null && NotBoosted(after, idx2);
+                    Log($"{Short(deviceName)} try {attempt + 1}: check {v}, apply {(v == 0 ? r.ToString() : "skipped")}, " +
+                        $"now {(after == null ? "?" : Describe(after, idx2))} → {(ok ? "off" : "still on")}");
+                    if (ok) return null;
+                    codes.Add(v != 0 ? $"check {v}" : $"apply {r}");
+                }
+                return "Windows didn't turn off Dynamic refresh rate (" + string.Join(", ", codes) + ").";
+            }
+            catch (Exception ex) { Log($"{Short(deviceName)} turning off failed: {ex.Message}"); return "Couldn't turn off Dynamic refresh rate: " + ex.Message; }
         }
 
         public static List<DisplayInfo> GetDisplays()
@@ -265,6 +532,10 @@ namespace RefreshRateSwitcher
                     info.Connector = main.Connector;
                     info.OutputTech = main.Tech;
                     info.MonitorPath = main.Path;
+                    info.DrrOn = ts.Any(x => (x.Flags & DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE) != 0);
+                    info.PathFlags = main.Flags;
+                    info.PhysicalHz = main.PhysicalHz;
+                    info.VirtualHz = main.VirtualHz;
                     var names = ts.Select(x => x.Internal ? "Built-in display" : x.Friendly)
                                   .Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
                     info.Name = names.Count > 0 ? string.Join(" + ", names) : null;

@@ -1,4 +1,4 @@
-# Refresh Rate Switcher – hardware scenario tests (GitHub Actions Windows runners only)
+# PowerHz – hardware scenario tests (GitHub Actions Windows runners only)
 # Copyright (C) 2026 Noel Chan
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
@@ -8,7 +8,7 @@
 #   game changing the resolution, a second identical monitor plugged in and out, the settings window.
 # Results, the app's event log and screenshots go to test-results-hardware\.
 
-param([string]$Exe = 'bin\Release\net48\RefreshRateSwitcher.exe')
+param([string]$Exe = 'bin\Release\net48\PowerHz.exe')
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\virtual-displays.ps1"
@@ -16,10 +16,10 @@ $ErrorActionPreference = 'Stop'
 $results = Join-Path $PWD 'test-results-hardware'
 New-Item -ItemType Directory -Force $results | Out-Null
 $Exe = (Resolve-Path $Exe).Path
-$settingsKey = 'HKCU:\Software\RefreshRateSwitcher'
+$settingsKey = 'HKCU:\Software\PowerHz'
 $powerFile = Join-Path $results 'power.txt'
 $eventLog = Join-Path $results 'power.log'
-$errorLog = Join-Path $env:TEMP 'RefreshRateSwitcher-errors.log'
+$errorLog = Join-Path $env:TEMP 'PowerHz-errors.log'
 $script:failures = 0
 $script:seq = 0
 $summary = New-Object System.Collections.Generic.List[string]
@@ -55,10 +55,10 @@ function LogLinesSince([int]$n) { @(Get-Content $eventLog -ErrorAction SilentlyC
 function LogHas([int]$n, [string]$pattern) { [bool](@(LogLinesSince $n) -match $pattern).Count }
 function LogCount { @(Get-Content $eventLog -ErrorAction SilentlyContinue).Count }
 
-function AppProcs { @(Get-Process RefreshRateSwitcher -ErrorAction SilentlyContinue) }
+function AppProcs { @(Get-Process PowerHz -ErrorAction SilentlyContinue) }
 function StartApp { Start-Process $Exe -ArgumentList '--background', '--test-power', "`"$powerFile`""; Start-Sleep 4 }
 function StopApp {
-  try { $e = [Threading.EventWaitHandle]::OpenExisting('Local\RefreshRateSwitcher_Exit'); $e.Set() | Out-Null; $e.Dispose() } catch { }
+  try { $e = [Threading.EventWaitHandle]::OpenExisting('Local\PowerHz_Exit'); $e.Set() | Out-Null; $e.Dispose() } catch { }
   for ($i = 0; $i -lt 20 -and (AppProcs).Count -gt 0; $i++) { Start-Sleep -Milliseconds 250 }
   AppProcs | Stop-Process -Force -ErrorAction SilentlyContinue
 }
@@ -106,6 +106,7 @@ Check ((VHz) -eq '60') "…and its rate wasn't touched: $(VHz) Hz"
 # Turn it on, as ticking "Switch this display" would: 165 Hz plugged in, 60 Hz on battery
 $vKey = $vEntry.PSPath
 Set-ItemProperty $vKey Managed 1; Set-ItemProperty $vKey PluggedInHz 165; Set-ItemProperty $vKey BatteryHz 60
+Set-ItemProperty $vKey PluggedInDynamic 0; Set-ItemProperty $vKey BatteryDynamic 0
 
 # "Memory" in Task Manager's Processes tab = private working set
 function PrivateWS([int]$id) {
@@ -232,7 +233,7 @@ Write-Host "`n== Settings window with three displays"
 Start-Process $Exe -ArgumentList '--test-power', "`"$powerFile`"" -Wait   # second launch opens the running copy's window
 Start-Sleep 3
 Screenshot 'settings-window-3-displays'
-$w = [W32]::FindWindow([NullString]::Value, 'Refresh Rate Switcher')
+$w = [W32]::FindWindow([NullString]::Value, 'PowerHz')
 Check ($w -ne [IntPtr]::Zero) 'settings window opens with three displays'
 if ($w -ne [IntPtr]::Zero) { [W32]::PostMessage($w, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep 2 }
 
@@ -262,7 +263,7 @@ function Cycle {
   if (-not (Set-VirtualDisplayCount 1)) { Note 'virtual display driver stuck (test machine), skipped a reconnect' }
   Start-Sleep 5
   Start-Process $Exe -ArgumentList '--test-power', "`"$powerFile`"" -Wait; Start-Sleep 2
-  $w = [W32]::FindWindow([NullString]::Value, 'Refresh Rate Switcher')
+  $w = [W32]::FindWindow([NullString]::Value, 'PowerHz')
   if ($w -ne [IntPtr]::Zero) { [W32]::PostMessage($w, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
   Start-Sleep 3
 }
@@ -296,6 +297,35 @@ Note "re-applies after events: $($own.Count); the app's own work: typical $typic
 Check ($own.Count -gt 20) 're-apply timings recorded'
 Check ($typical -lt 20) "a typical re-apply takes the app under 20 ms ($typical ms)"
 Check ($slowest -lt 500) "no re-apply takes the app half a second or more ($slowest ms)"
+
+# ------------------------------------------------------------------ Dynamic refresh rate
+# Windows 11's Dynamic refresh rate needs a laptop panel with variable refresh rate; the virtual monitor
+# probably isn't one. What Windows answers is recorded here for information, and the app must handle
+# it either way: Dynamic where Windows turns it on, otherwise the fixed rate, with no errors logged.
+Write-Host "`n== Dynamic refresh rate on battery (virtual monitor)"
+StopApp
+Set-ItemProperty $vKey BatteryDynamic 1; Set-ItemProperty $vKey BatteryHz 165
+Power 'ac'
+$n = LogCount
+StartApp
+Power 'battery'
+Check (Wait-Until { LogHas $n 'applied power change' } 20) 'unplug with Dynamic chosen for the battery: handled'
+Start-Sleep 2
+$drrLines = @(LogLinesSince $n | Where-Object { $_ -match 'DRR|applied|notify' })
+$drrLines | ForEach-Object { Note "  $_" }
+$supported = [bool](@(LogLinesSince $n) -match 'support check: Windows answered 0').Count
+$turnedOn = [bool](@(LogLinesSince $n) -match '→ on').Count
+Note "virtual monitor: Windows says Dynamic refresh rate is $(if ($supported) { 'supported' } else { 'not supported' }); turned on: $turnedOn; rate now $(VHz) Hz"
+if ($supported -and $turnedOn) {
+  Check ((VHz) -eq '165') "Dynamic on: the panel runs at up to 165 Hz ($(VHz))"
+} else {
+  Check ((VHz) -eq '165') "Dynamic not available: the saved rate (165 Hz) is used instead ($(VHz))"
+}
+$n = LogCount
+Power 'ac'
+Check (Wait-Until { LogHas $n 'applied power change' } 20) 'plug in again: handled'
+Check (-not (@(LogLinesSince $n) -match '→ still on').Count) 'Dynamic turned off again for the fixed plugged-in rate'
+Set-ItemProperty $vKey BatteryDynamic 0; Set-ItemProperty $vKey BatteryHz 60
 
 Write-Host "`n== Wrap up"
 StopApp

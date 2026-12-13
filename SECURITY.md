@@ -2,18 +2,18 @@
 
 ## Supported versions
 
-Only the [latest release](https://github.com/noelchan127/refresh-rate-switcher/releases/latest)
+Only the [latest release](https://github.com/noelchan127/powerhz/releases/latest)
 receives security fixes. Please update to it before reporting a problem.
 
 ## Reporting a vulnerability
 
-**Please don't report security problems publicly**, including in this repository's public [issues](https://github.com/noelchan127/refresh-rate-switcher/issues).
+**Please don't report security problems publicly**, including in this repository's public [issues](https://github.com/noelchan127/powerhz/issues).
 
 Report them privately through GitHub instead:
 
-1. Go to the [Security tab](https://github.com/noelchan127/refresh-rate-switcher/security) of this repository.
+1. Go to the [Security tab](https://github.com/noelchan127/powerhz/security) of this repository.
 2. Click **Report a vulnerability**
-   ([direct link](https://github.com/noelchan127/refresh-rate-switcher/security/advisories/new)).
+   ([direct link](https://github.com/noelchan127/powerhz/security/advisories/new)).
 3. Describe the problem, the version and Windows version you used, and the steps to reproduce it.
 
 Only the maintainer can see the report. This is a one-person hobby project, so replies are
@@ -22,9 +22,9 @@ best-effort, but I'll let you know what happens next. Once a fix is released, yo
 ## Scope
 
 In scope:
-- The Refresh Rate Switcher app and its installer/uninstaller
+- The PowerHz app (formerly Refresh Rate Switcher) and its installer/uninstaller
 - The build and release workflow in `.github/workflows`
 
-Not security issues (please report these, and ordinary bugs, as [issues](https://github.com/noelchan127/refresh-rate-switcher/issues)):
+Not security issues (please report these, and ordinary bugs, as [issues](https://github.com/noelchan127/powerhz/issues)):
 - The Windows SmartScreen / antivirus warning caused by the installer not being code-signed
-- Incompatibility with Windows 11 Dynamic refresh rate (DRR), described in the README
+- Dynamic refresh rate not being offered or not turning on for a display (please include **Copy system info**)
