@@ -417,13 +417,18 @@ namespace PowerHz
             return 0;
         };
 
-        static List<Request> EnableRequests(Config c, List<int> idx, int baseHz)
+        /// <param name="allowChanges">Also a last try that lets Windows adjust the request (SDC_ALLOW_CHANGES).
+        /// Not for the support check: Windows then accepts it even for monitors without DRR (it drops the flag).</param>
+        static List<Request> EnableRequests(Config c, List<int> idx, int baseHz, bool allowChanges)
         {
             double physical = c.PhysicalHz(idx.Count > 0 ? idx[0] : 0);
             var list = VirtualDivisors(physical, baseHz).Select(BoostWithDivisor).ToList();
             list.Add(BoostOnly);
-            var first = BoostWithDivisor(VirtualDivisors(physical, baseHz)[0]);
-            list.Add((cc, ii) => first(cc, ii) | SDC_ALLOW_CHANGES);
+            if (allowChanges)
+            {
+                var first = BoostWithDivisor(VirtualDivisors(physical, baseHz)[0]);
+                list.Add((cc, ii) => first(cc, ii) | SDC_ALLOW_CHANGES);
+            }
             return list;
         }
 
@@ -442,7 +447,7 @@ namespace PowerHz
                 if (idx0.Count == 0) return false;
                 if (idx0.Any(i => (c0.Paths[i].flags & DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE) != 0)) return true;
                 var answers = new List<int>();
-                foreach (var req in EnableRequests(c0, idx0, baseHz))
+                foreach (var req in EnableRequests(c0, idx0, baseHz, allowChanges: false))
                 {
                     var c = Query(true);
                     if (c == null || !c.VirtualAware) return false;
@@ -493,7 +498,7 @@ namespace PowerHz
                 Log($"{Short(deviceName)} turn on Dynamic {maxHz} Hz, before: {Describe(c0, i0)}");
 
                 var codes = new List<string>();
-                var requests = EnableRequests(c0, i0, baseHz);
+                var requests = EnableRequests(c0, i0, baseHz, allowChanges: true);
                 for (int n = 0; n < requests.Count; n++)
                 {
                     var c = Query(true);
