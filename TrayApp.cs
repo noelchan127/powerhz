@@ -140,7 +140,7 @@ namespace PowerHz
             if (!_drr.TryGetValue(k, out bool ok))
             {
                 var rates = Rates(d);
-                _drr[k] = ok = rates.Count > 0 && NativeDisplay.CheckDrrSupport(d.DeviceName, rates.Max());
+                _drr[k] = ok = rates.Count > 0 && NativeDisplay.CheckDrrSupport(d.DeviceName, rates.Max(), RateTarget.BaseHz(rates));
             }
             return ok;
         }

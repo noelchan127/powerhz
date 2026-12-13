@@ -453,6 +453,10 @@ namespace PowerHz
             Check(ac.IsMet(panel) && !bat.IsMet(panel), "fixed 165 Hz is already set; Dynamic isn't");
             panel.DrrOn = true; panel.CurrentHz = 60;   // Windows may report the lower desktop rate while Dynamic is on
             Check(bat.IsMet(panel) && !ac.IsMet(panel), "with Dynamic on: Dynamic is met, and a fixed rate needs Dynamic turned off");
+            Check(string.Join(",", NativeDisplay.VirtualDivisors(120, 60)) == "2,3" &&
+                  NativeDisplay.VirtualDivisors(240, 60)[0] == 4 && NativeDisplay.VirtualDivisors(165, 60)[0] == 3 &&
+                  NativeDisplay.VirtualDivisors(0, 60)[0] == 2,
+                  "Dynamic's desktop rate: 120 Hz → 60 (÷2), 240 → 60 (÷4), 165 → 55 (÷3), as Windows sets it");
             Check(RateTarget.BaseHz(rates) == 60 && RateTarget.BaseHz(new List<int> { 100, 144 }) == 100, "Dynamic's low rate: 60 Hz, or the lowest");
 
             // New displays: Dynamic on battery where it's supported

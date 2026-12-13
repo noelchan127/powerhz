@@ -376,24 +376,85 @@ namespace PowerHz
             $"flags 0x{c.Paths[i].flags:X} virtual {c.Paths[i].target.refreshNum}/{c.Paths[i].target.refreshDen} physical " +
             (c.TargetModeIndex(i) >= 0 ? $"{c.Modes[c.TargetModeIndex(i)].vSyncNum}/{c.Modes[c.TargetModeIndex(i)].vSyncDen}" : "?")));
 
+        // How Windows itself sets Dynamic refresh rate (seen on a real DRR laptop, a 120 Hz panel): the
+        // BOOST flag on the path, the panel (target mode) at its full rate, and the path's "virtual"
+        // desktop rate a whole fraction of it, with the same numerator: 70963300/591360 (120 Hz)
+        // physical, 70963300/1182720 (60 Hz) virtual. Windows refuses the flag while the two rates are
+        // equal (ERROR_BAD_CONFIGURATION, 1610). Clearing the flag leaves the virtual rate as it was.
+
+        /// <summary>Whole divisors of the panel's rate that give a desktop rate near baseHz, best first (≥ 2).</summary>
+        internal static List<int> VirtualDivisors(double physicalHz, int baseHz)
+        {
+            var list = new List<int>();
+            if (physicalHz <= 0 || baseHz <= 0) return new List<int> { 2 };
+            int k0 = (int)Math.Round(physicalHz / baseHz);
+            foreach (int k in new[] { k0, k0 - 1, k0 + 1, 2 })
+                if (k >= 2 && !list.Contains(k)) list.Add(k);
+            return list;
+        }
+
+        /// <summary>One way of asking Windows: changes the paths of the display, returns extra SetDisplayConfig flags.</summary>
+        delegate uint Request(Config c, List<int> idx);
+
+        static Request BoostWithDivisor(int k) => (c, idx) =>
+        {
+            foreach (int i in idx)
+            {
+                c.Paths[i].flags |= DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE;
+                int m = c.TargetModeIndex(i);
+                if (m >= 0 && c.Modes[m].vSyncDen > 0 && c.Modes[m].vSyncDen <= uint.MaxValue / (uint)k)
+                {
+                    c.Paths[i].target.refreshNum = c.Modes[m].vSyncNum;
+                    c.Paths[i].target.refreshDen = c.Modes[m].vSyncDen * (uint)k;
+                }
+            }
+            return 0;
+        };
+
+        static readonly Request BoostOnly = (c, idx) =>
+        {
+            foreach (int i in idx) c.Paths[i].flags |= DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE;
+            return 0;
+        };
+
+        static List<Request> EnableRequests(Config c, List<int> idx, int baseHz)
+        {
+            double physical = c.PhysicalHz(idx.Count > 0 ? idx[0] : 0);
+            var list = VirtualDivisors(physical, baseHz).Select(BoostWithDivisor).ToList();
+            list.Add(BoostOnly);
+            var first = BoostWithDivisor(VirtualDivisors(physical, baseHz)[0]);
+            list.Add((cc, ii) => first(cc, ii) | SDC_ALLOW_CHANGES);
+            return list;
+        }
+
         /// <summary>
         /// Whether Windows can turn on Dynamic refresh rate for this display: it's on already, or Windows
-        /// accepts it in a dry run (SDC_VALIDATE, nothing changes). Windows 11 only.
+        /// accepts it in a dry run (SDC_VALIDATE, nothing changes). Windows 11, displays of 120 Hz or more.
         /// </summary>
-        public static bool CheckDrrSupport(string deviceName, int maxHz)
+        public static bool CheckDrrSupport(string deviceName, int maxHz, int baseHz = 60)
         {
             if (!DrrApiAvailable || maxHz < DrrMinHz) return false;
             try
             {
-                var c = Query(true);
-                if (c == null || !c.VirtualAware) return false;
-                var idx = PathsFor(c, deviceName);
-                if (idx.Count == 0) return false;
-                if (idx.Any(i => (c.Paths[i].flags & DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE) != 0)) return true;
-                foreach (int i in idx) c.Paths[i].flags |= DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE;
-                int r = Set(c, SDC_VALIDATE);
-                Log($"{Short(deviceName)} support check: Windows answered {r} ({(r == 0 ? "supported" : "not supported")})");
-                return r == 0;
+                var c0 = Query(true);
+                if (c0 == null || !c0.VirtualAware) return false;
+                var idx0 = PathsFor(c0, deviceName);
+                if (idx0.Count == 0) return false;
+                if (idx0.Any(i => (c0.Paths[i].flags & DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE) != 0)) return true;
+                var answers = new List<int>();
+                foreach (var req in EnableRequests(c0, idx0, baseHz))
+                {
+                    var c = Query(true);
+                    if (c == null || !c.VirtualAware) return false;
+                    var idx = PathsFor(c, deviceName);
+                    if (idx.Count == 0) return false;
+                    int r = Set(c, SDC_VALIDATE | req(c, idx));
+                    answers.Add(r);
+                    if (r == 0) break;
+                }
+                bool ok = answers.Contains(0);
+                Log($"{Short(deviceName)} support check: Windows answered {string.Join("/", answers)} ({(ok ? "supported" : "not supported")})");
+                return ok;
             }
             catch (Exception ex) { Log($"{Short(deviceName)} support check failed: {ex.Message}"); return false; }
         }
@@ -403,8 +464,8 @@ namespace PowerHz
         /// <summary>
         /// Turns on Dynamic refresh rate ("Dynamic (maxHz)" in Windows Settings): the panel runs at up to
         /// maxHz and Windows lowers it (to about baseHz) when nothing on screen moves. First sets the
-        /// fixed maxHz the usual way if needed. Windows documents only the on/off flag, so a few ways of
-        /// asking are tried, each one checked with a dry run first and confirmed by reading it back.
+        /// fixed maxHz the usual way if needed. Each way of asking (see EnableRequests) is checked with a
+        /// dry run first and confirmed by reading it back.
         /// Returns null on success, otherwise an error description. ignored = Windows accepted every request
         /// but didn't turn it on: this display doesn't really support it (a virtual machine's display does this).
         /// </summary>
@@ -414,46 +475,46 @@ namespace PowerHz
             if (!DrrApiAvailable) return "Dynamic refresh rate needs Windows 11.";
             try
             {
-                if (GetCurrentRate(deviceName) != maxHz)
+                var c0 = Query(true);
+                if (c0 == null || !c0.VirtualAware) return "Windows didn't report Dynamic refresh rate for this display.";
+                var i0 = PathsFor(c0, deviceName);
+                if (i0.Count == 0) return "Display not found.";
+                if (Boosted(c0, i0)) return null;
+                // The panel at its full rate first (fixed, the usual way), as Windows does
+                if (Math.Round(c0.PhysicalHz(i0[0])) != maxHz && GetCurrentRate(deviceName) != maxHz)
                 {
-                    var c0 = Query(true);
-                    var i0 = c0 == null ? new List<int>() : PathsFor(c0, deviceName);
-                    if (!(c0 != null && c0.VirtualAware && Boosted(c0, i0)))
-                    {
-                        string err = SetRate(deviceName, maxHz);
-                        if (err != null) return err;
-                    }
+                    string err = SetRate(deviceName, maxHz);
+                    if (err != null) return err;
+                    c0 = Query(true);
+                    if (c0 == null || !c0.VirtualAware) return "Windows didn't report Dynamic refresh rate for this display.";
+                    i0 = PathsFor(c0, deviceName);
+                    if (i0.Count == 0) return "Display not found.";
                 }
+                Log($"{Short(deviceName)} turn on Dynamic {maxHz} Hz, before: {Describe(c0, i0)}");
+
                 var codes = new List<string>();
-                for (int attempt = 0; attempt < 3; attempt++)
+                var requests = EnableRequests(c0, i0, baseHz);
+                for (int n = 0; n < requests.Count; n++)
                 {
                     var c = Query(true);
                     if (c == null || !c.VirtualAware) return "Windows didn't report Dynamic refresh rate for this display.";
                     var idx = PathsFor(c, deviceName);
                     if (idx.Count == 0) return "Display not found.";
                     if (Boosted(c, idx)) return null;
-                    if (attempt == 0) Log($"{Short(deviceName)} turn on Dynamic {maxHz} Hz, before: {Describe(c, idx)}");
 
-                    uint extra = 0;
-                    foreach (int i in idx)
-                    {
-                        c.Paths[i].flags |= DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE;
-                        // 2nd try: also give the desktop's base rate. 3rd: let Windows adjust the rest.
-                        if (attempt == 1 && baseHz > 0) { c.Paths[i].target.refreshNum = (uint)baseHz; c.Paths[i].target.refreshDen = 1; }
-                    }
-                    if (attempt == 2) extra = SDC_ALLOW_CHANGES;
-
+                    uint extra = requests[n](c, idx);
                     int v = Set(c, SDC_VALIDATE | extra);
-                    int r = v == 0 ? Set(c, SDC_APPLY | SDC_SAVE_TO_DATABASE | extra) : -1;
+                    if (v != 0) { codes.Add($"check {v}"); continue; }   // dry run refused: nothing changed, try the next way
+                    int r = Set(c, SDC_APPLY | SDC_SAVE_TO_DATABASE | extra);
                     var after = Query(true);
                     var idx2 = after == null ? new List<int>() : PathsFor(after, deviceName);
                     bool ok = after != null && after.VirtualAware && Boosted(after, idx2);
-                    Log($"{Short(deviceName)} try {attempt + 1}: check {v}, apply {(v == 0 ? r.ToString() : "skipped")}, " +
-                        $"now {(after == null ? "?" : Describe(after, idx2))} → {(ok ? "on" : "not on")}");
+                    Log($"{Short(deviceName)} try {n + 1}: apply {r}, now {(after == null ? "?" : Describe(after, idx2))} → {(ok ? "on" : "not on")}");
                     if (ok) return null;
-                    codes.Add(v != 0 ? $"check {v}" : $"apply {r}");
+                    codes.Add($"apply {r}");
                 }
-                ignored = codes.All(x => x == "apply 0");
+                Log($"{Short(deviceName)} turning on: {string.Join(", ", codes)}");
+                ignored = codes.Count > 0 && codes.Any(x => x == "apply 0") && codes.All(x => x == "apply 0" || x.StartsWith("check "));
                 return ignored ? "Windows doesn't turn on Dynamic refresh rate for this display."
                                : "Windows didn't turn on Dynamic refresh rate (" + string.Join(", ", codes) + ").";
             }
@@ -490,9 +551,9 @@ namespace PowerHz
                     foreach (int i in idx)
                     {
                         c.Paths[i].flags &= ~DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE;
-                        // 2nd try: also make the desktop rate the panel's rate again
+                        // 1st and 3rd try: the desktop rate back to the panel's rate too (2nd: the flag only)
                         int m = c.TargetModeIndex(i);
-                        if (attempt == 1 && m >= 0) { c.Paths[i].target.refreshNum = c.Modes[m].vSyncNum; c.Paths[i].target.refreshDen = c.Modes[m].vSyncDen; }
+                        if (attempt != 1 && m >= 0) { c.Paths[i].target.refreshNum = c.Modes[m].vSyncNum; c.Paths[i].target.refreshDen = c.Modes[m].vSyncDen; }
                     }
                     int v = Set(c, SDC_VALIDATE | extra);
                     int r = v == 0 ? Set(c, SDC_APPLY | SDC_SAVE_TO_DATABASE | extra) : -1;
