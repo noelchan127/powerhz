@@ -836,6 +836,7 @@ namespace PowerHz
             var l = Laptop();
             l[0].Width = 2880; l[0].Height = 1800; l[0].CurrentHz = 120;
             l[0].DrrOn = true; l[0].PhysicalHz = 120; l[0].CurrentHz = 60;   // Dynamic on, as Windows reports it
+            l[3].CurrentHz = 60;   // the monitor already at its battery rate
             var readme = new FakeHost(new List<DisplayInfo> { l[0], l[3] }, ac: false);
             foreach (var ds in readme.Settings.Displays.Values) { ds.Managed = true; ds.BatteryHz = 60; }
             readme.SetRate("internal", false, 120, dynamic: true);
