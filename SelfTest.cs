@@ -677,15 +677,21 @@ namespace PowerHz
                 var ds = new DisplaySettings { Key = d.Key, Managed = true, PluggedInHz = 240, BatteryHz = 60, DrrKnown = true };
                 TrayApp.Store(ds, false, 144, true);
                 var drv = new FakeDriver { D = d, Dynamic = top => top == 144 ? DrrFailure.Refused : DrrFailure.None };
-                string r = Pass(d, ds, false, false, new ApplyCache(), new HashSet<string>(), drv, () => null);
+                var blocked3 = new HashSet<string>();   // the same session throughout
+                var o144 = TrayApp.ApplyDisplay(d, ds, false, mon, true, false, new ApplyCache(), blocked3, drv);
+                string r = string.Join(", ", drv.Calls);
                 Check(r.StartsWith("dynamic 144, fixed 60") && ds.DrrRefusedTops.Contains(144) && !ds.DrrRefused,
                       $"Dynamic (144 Hz) refused: only that option is dropped [{r}]");
+                Check(o144.Set == null && o144.NoticeText.Contains("Using 60 Hz instead"),
+                      "…one message saying the fallback rate (no second 'Refresh rate set to' over it)");
+                Check(blocked3.Count == 0 && TrayApp.DecideDrr(d, ds, mon, true, blocked3.Contains(TrayApp.DrrKey(d)), false, () => null, out _),
+                      "…and the other Dynamic options stay offered in the same session (a final no doesn't block the display)");
                 Check(string.Join(",", RateTarget.DynamicTops(mon, ds)) == "240,120", "…Dynamic (240 Hz) and (120 Hz) still offered");
                 var t = RateTarget.For(ds, false, mon, true);
                 Check(!t.Dynamic && t.Hz == 60, "…the refused choice gives the fixed 60 Hz, not another Dynamic option");
                 TrayApp.Store(ds, false, 240, true);
                 d.CurrentHz = 60; d.PhysicalHz = 60;
-                r = Pass(d, ds, false, false, new ApplyCache(), new HashSet<string>(), drv, () => null);
+                r = Pass(d, ds, false, false, new ApplyCache(), blocked3, drv, () => null);
                 Check(r == "dynamic 240" && d.DrrOn, $"choosing Dynamic (240 Hz) then works [{r}]");
                 Check(Pass(d, ds, false, true, new ApplyCache(), new HashSet<string>(), drv, () => null) == "", "…and is left alone once on");
             }

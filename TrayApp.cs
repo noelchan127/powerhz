@@ -245,12 +245,16 @@ namespace PowerHz
                 o.Set = target.Text;
                 return o;
             }
-            drrBlocked.Add(DrrKey(d));
+            // A final no is remembered in the settings, which already stops it being tried again (only that top
+            // rate where Dynamic works at others, so those stay offered). Any other failure blocks Dynamic on this
+            // display for the session, so the fallback's own display change doesn't try it again.
             bool final = failure == DrrFailure.Refused || failure == DrrFailure.Ignored;
             if (final) { ds.DrrFailedFor(target.Hz); o.SettingsChanged = true; }
+            else drrBlocked.Add(DrrKey(d));
             var fallback = RateTarget.For(ds, ac, rates, false);
             string err2 = fallback.Hz > 0 ? driver.SetFixedRate(d.DeviceName, fallback.Hz, true) : "no fixed rate chosen";
-            if (err2 == null) { cache.Succeeded(d.Key, d.DeviceName, fallback.Code, ac); o.Set = fallback.Text; }
+            // The notice below already says which rate is used: no second "Refresh rate set to…" over it
+            if (err2 == null) cache.Succeeded(d.Key, d.DeviceName, fallback.Code, ac);
             else if (cache.Failed(d.Key, d.DeviceName, fallback.Code, ac) < ApplyCache.MaxTries) o.Retry = true;
             o.NoticeTitle = final ? "Dynamic refresh rate isn't available" : "Couldn't turn on Dynamic refresh rate";
             o.NoticeText = $"{d.Name}: {e} Using {fallback.Text} instead.";
