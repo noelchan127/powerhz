@@ -27,6 +27,7 @@ namespace PowerHz
         readonly Label _status;
         readonly CheckBox _chkEnabled, _chkStartup, _chkNotify;
         readonly List<Label> _wrapLabels = new List<Label>();
+        readonly Timer _copyReset = new Timer { Interval = 3000 };   // "Copied ✓" back to "Copy system info"
         readonly Dictionary<string, DisplayRow> _rows = new Dictionary<string, DisplayRow>(StringComparer.OrdinalIgnoreCase);
         readonly Font _boldFont, _titleFont;
         readonly Font _baseFont;
@@ -42,7 +43,7 @@ namespace PowerHz
             public Label Info;
             public string Title;
             public List<int> Rates;   // what the drop-downs offer
-            public bool Drr;          // …plus Dynamic refresh rate
+            public string Dynamic = "";   // …plus these Dynamic top rates ("" = none), e.g. "240,120"
         }
 
         sealed class RateItem
@@ -139,10 +140,10 @@ namespace PowerHz
                 catch { copy.Text = "Couldn't copy"; }
                 finally { Cursor = Cursors.Default; }
                 // Back to normal after a few seconds, so copying again shows it worked again
-                var t = new Timer { Interval = 3000 };
-                t.Tick += (o, a) => { t.Dispose(); if (!copy.IsDisposed) copy.Text = "Copy system info"; };
-                t.Start();
+                _copyReset.Stop();
+                _copyReset.Start();
             };
+            _copyReset.Tick += (s, e) => { _copyReset.Stop(); copy.Text = "Copy system info"; };
             _aboutBody.Controls.Add(copy);
             _aboutBody.Controls.Add(Wrap("Paste this into your report so I can see your display setup.", grey: true));
 
@@ -267,9 +268,9 @@ namespace PowerHz
                 row.Battery = RateCombo();
                 var rates = _host.Rates(d);
                 row.Rates = rates.ToList();
-                row.Drr = rates.Count > 0 && _host.DrrSupported(d);
-                if (row.Drr)   // one "Dynamic (n Hz)" per top rate of 120 Hz or more, like Windows Settings
-                    foreach (int top in RateTarget.DynamicTops(rates))
+                row.Dynamic = DynamicOffer(d);
+                if (row.Dynamic != "")   // one "Dynamic (n Hz)" per top rate of 120 Hz or more, like Windows Settings
+                    foreach (int top in RateTarget.DynamicTops(rates, _host.Settings.Get(d.Key)))
                     {
                         row.AC.Items.Add(new RateItem { Hz = top, Dynamic = true });
                         row.Battery.Items.Add(new RateItem { Hz = top, Dynamic = true });
@@ -312,6 +313,14 @@ namespace PowerHz
             c.Width = Math.Max(c.Width, widest + 17 + 12);   // arrow button and padding
         }
 
+        /// <summary>The Dynamic top rates offered for a display, e.g. "240,120"; "" for none.</summary>
+        string DynamicOffer(DisplayInfo d)
+        {
+            var rates = _host.Rates(d);
+            return rates.Count > 0 && _host.DrrSupported(d)
+                ? string.Join(",", RateTarget.DynamicTops(rates, _host.Settings.Get(d.Key))) : "";
+        }
+
         static string BoxTitle(DisplayInfo d, int count) => d.Name + (d.IsPrimary && count > 1 ? "  (primary)" : "");
 
         void LoadState()
@@ -337,10 +346,11 @@ namespace PowerHz
                     bool hasRates = row.AC.Items.Count > 0;
                     // Rates can be chosen while auto-switch is off, ready for when it's turned on
                     row.AC.Enabled = row.Battery.Enabled = managed && hasRates;
-                    if (!row.AC.DroppedDown) Select(row.AC, RateTarget.For(ds, true, row.Rates, row.Drr));
-                    if (!row.Battery.DroppedDown) Select(row.Battery, RateTarget.For(ds, false, row.Rates, row.Drr));
+                    bool drr = row.Dynamic != "";
+                    if (!row.AC.DroppedDown) Select(row.AC, RateTarget.For(ds, true, row.Rates, drr));
+                    if (!row.Battery.DroppedDown) Select(row.Battery, RateTarget.For(ds, false, row.Rates, drr));
 
-                    var target = RateTarget.For(ds, ac, row.Rates, row.Drr);
+                    var target = RateTarget.For(ds, ac, row.Rates, drr);
                     string state = !hasRates ? "no refresh rates reported by the driver"
                                  : !managed ? "not switched"
                                  : !s.Enabled ? "auto-switch is off"
@@ -371,7 +381,7 @@ namespace PowerHz
             bool sameDisplays = displays.Count == _rows.Count && displays.All(d => _rows.ContainsKey(d.Key)) &&
                                 displays.All(d => _rows[d.Key].Title == BoxTitle(d, displays.Count) &&
                                                   _rows[d.Key].Rates.SequenceEqual(_host.Rates(d)) &&
-                                                  _rows[d.Key].Drr == (_host.Rates(d).Count > 0 && _host.DrrSupported(d)));
+                                                  _rows[d.Key].Dynamic == DynamicOffer(d));
             if (!sameDisplays)
             {
                 SuspendLayout();
@@ -437,6 +447,7 @@ namespace PowerHz
                 _titleFont.Dispose();
                 _baseFont.Dispose();
                 _icon?.Dispose();
+                _copyReset.Dispose();
             }
         }
 

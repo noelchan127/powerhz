@@ -77,18 +77,18 @@ namespace PowerHz
         {
             int wanted = ds?.Hz(ac) ?? 0;
             if (wanted <= 0) return new RateTarget(0, false);
-            var tops = DynamicTops(rates);
-            if (ds.Dynamic(ac) && drrSupported && tops.Count > 0)
-            {
-                int top = ds.DynamicHz(ac);
+            var tops = DynamicTops(rates, ds);
+            int top = ds.DynamicHz(ac);
+            // A chosen top rate that Windows refused falls back to the fixed rate, not to another top rate
+            if (ds.Dynamic(ac) && drrSupported && tops.Count > 0 && !ds.DrrRefusedTops.Contains(top))
                 return new RateTarget(top > 0 ? NativeDisplay.Nearest(tops, top) : tops[0], true);
-            }
             return new RateTarget(NativeDisplay.Nearest(rates, wanted), false);
         }
 
         /// <summary>The top rates Dynamic can go up to: the display's rates of 120 Hz or more, highest first.</summary>
-        public static List<int> DynamicTops(List<int> rates) =>
-            rates.Where(r => r >= NativeDisplay.DrrMinHz).Distinct().OrderByDescending(r => r).ToList();
+        public static List<int> DynamicTops(List<int> rates, DisplaySettings ds = null) =>
+            rates.Where(r => r >= NativeDisplay.DrrMinHz && (ds == null || !ds.DrrRefusedTops.Contains(r)))
+                 .Distinct().OrderByDescending(r => r).ToList();
 
         /// <summary>Remembered by ApplyCache: different for each fixed rate and for Dynamic.</summary>
         public int Code => Dynamic ? -Hz : Hz;

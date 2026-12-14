@@ -29,11 +29,32 @@ namespace PowerHz
         // Windows accepted Dynamic refresh rate for this display but never turned it on: don't offer it
         // again, unless Windows is later seen with it on (e.g. turned on in Windows Settings)
         public bool DrrRefused;
+        // Top rates Windows refused Dynamic for on a display where it works at another (e.g. a monitor with
+        // Dynamic at 120 and 240 Hz but not at 144 Hz): those choices aren't offered again
+        public List<int> DrrRefusedTops = new List<int>();
         public string Port = "";     // external monitors: port last seen on, e.g. "t10c1" ("" = unknown)
 
         public int Hz(bool ac) => ac ? PluggedInHz : BatteryHz;
         public bool Dynamic(bool ac) => ac ? PluggedInDynamic : BatteryDynamic;
         public int DynamicHz(bool ac) => ac ? PluggedInDynamicHz : BatteryDynamicHz;
+
+        /// <summary>Windows has shown Dynamic works up to this top rate: forget earlier refusals of it.</summary>
+        public bool DrrWorked(int topHz)
+        {
+            bool changed = DrrRefused || !DrrKnown || DrrRefusedTops.Contains(topHz);
+            DrrRefused = false; DrrKnown = true; DrrRefusedTops.Remove(topHz);
+            return changed;
+        }
+
+        /// <summary>
+        /// Windows' final no for Dynamic up to topHz: on a display where it's known to work, just that top rate
+        /// isn't offered again; on any other display, Dynamic isn't offered at all (until Windows is seen with it on).
+        /// </summary>
+        public void DrrFailedFor(int topHz)
+        {
+            if (DrrKnown) { if (!DrrRefusedTops.Contains(topHz)) DrrRefusedTops.Add(topHz); }
+            else DrrRefused = true;
+        }
     }
 
     /// <summary>Settings stored per-user in HKCU\Software\PowerHz (moved from HKCU\Software\RefreshRateSwitcher, the app's old name).</summary>
@@ -101,6 +122,7 @@ namespace PowerHz
                                         BatteryDynamicHz = ReadInt(e, "BatteryDynamicHz", 0),
                                         DrrKnown = ReadInt(e, "DrrKnown", 0) != 0,
                                         DrrRefused = ReadInt(e, "DrrRefused", 0) != 0,
+                                        DrrRefusedTops = ReadInts(e, "DrrRefusedTops"),
                                     };
                                     // 1.2.0/1.2.1 didn't save the port, but put it in the ID of identical monitors
                                     ds.Port = (e.GetValue("Port") as string) ?? PortFromKey(ds.Key);
@@ -168,6 +190,15 @@ namespace PowerHz
                     if (f != null) CopyTree(f, t);
         }
 
+        /// <summary>A comma-separated list of numbers; anything unreadable is left out.</summary>
+        static List<int> ReadInts(RegistryKey k, string name)
+        {
+            var list = new List<int>();
+            foreach (var part in (k.GetValue(name) as string ?? "").Split(','))
+                if (int.TryParse(part.Trim(), out int n) && n > 0 && !list.Contains(n)) list.Add(n);
+            return list;
+        }
+
         /// <summary>A number from the registry; a missing, damaged or hand-edited value gives the default.</summary>
         internal static int ReadInt(RegistryKey k, string name, int fallback)
         {
@@ -216,6 +247,7 @@ namespace PowerHz
                             e.SetValue("BatteryDynamicHz", ds.BatteryDynamicHz, RegistryValueKind.DWord);
                             e.SetValue("DrrKnown", ds.DrrKnown ? 1 : 0, RegistryValueKind.DWord);
                             e.SetValue("DrrRefused", ds.DrrRefused ? 1 : 0, RegistryValueKind.DWord);
+                            e.SetValue("DrrRefusedTops", string.Join(",", ds.DrrRefusedTops), RegistryValueKind.String);
                             e.SetValue("Port", ds.Port ?? "", RegistryValueKind.String);
                         }
                     }

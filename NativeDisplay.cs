@@ -47,6 +47,15 @@ namespace PowerHz
         public string Port => $"t{OutputTech}c{Connector}";
     }
 
+    /// <summary>Why Dynamic refresh rate didn't turn on.</summary>
+    internal enum DrrFailure
+    {
+        None,
+        Refused,   // Windows refused every request with the panel at the top rate: not available at that rate
+        Ignored,   // Windows accepted the request but didn't turn it on (a virtual machine's display does this)
+        Error,     // anything else (display gone, driver busy…): may work another time
+    }
+
     internal static class NativeDisplay
     {
         // ---------------- user32: DEVMODE / display settings ----------------
@@ -487,13 +496,13 @@ namespace PowerHz
         /// when nothing on screen moves. First sets the fixed topHz the usual way (turning Dynamic off first if
         /// it's on at another top rate). Each way of asking (see EnableRequests) is checked with a dry run
         /// first and confirmed by reading it back.
-        /// Returns null on success, otherwise an error description. ignored = Windows accepted every request
-        /// but didn't turn it on: this display doesn't really support it (a virtual machine's display does this).
+        /// Returns null on success, otherwise an error description, with failure saying whether the answer
+        /// is final for this top rate (Refused, Ignored) or may change (Error).
         /// </summary>
-        public static string EnableDrr(string deviceName, int topHz, int baseHz, out bool ignored)
+        public static string EnableDrr(string deviceName, int topHz, int baseHz, out DrrFailure failure)
         {
-            ignored = false;
-            if (!DrrApiAvailable) return "Dynamic refresh rate needs Windows 11.";
+            failure = DrrFailure.Error;
+            if (!DrrApiAvailable) { failure = DrrFailure.Refused; return "Dynamic refresh rate needs Windows 11."; }
             try
             {
                 var c0 = Query(true);
@@ -501,7 +510,7 @@ namespace PowerHz
                 var i0 = PathsFor(c0, deviceName);
                 if (i0.Count == 0) return "Display not found.";
                 bool boosted = Boosted(c0, i0);
-                if (boosted && Near(c0.PhysicalHz(i0[0]), topHz)) return null;
+                if (boosted && Near(c0.PhysicalHz(i0[0]), topHz)) { failure = DrrFailure.None; return null; }
 
                 // The panel at the top rate first (fixed, the usual way), as Windows does
                 if (boosted || !Near(c0.PhysicalHz(i0[0]), topHz) || (c0.PhysicalHz(i0[0]) <= 0 && GetCurrentRate(deviceName) != topHz))
@@ -529,16 +538,20 @@ namespace PowerHz
                     var idx2 = after == null ? new List<int>() : PathsFor(after, deviceName);
                     bool ok = after != null && after.VirtualAware && Boosted(after, idx2);
                     Log($"{Short(deviceName)} try {n + 1}: apply {r}, now {(after == null ? "?" : Describe(after, idx2))} → {(ok ? "on" : "not on")}");
-                    if (ok) return null;
+                    if (ok) { failure = DrrFailure.None; return null; }
                     codes.Add($"apply {r}");
                     if (after == null || !after.VirtualAware) return "Windows didn't report Dynamic refresh rate for this display.";
                     if (idx2.Count == 0) return "Display not found.";
                     c0 = after; i0 = idx2;
                 }
-                Log($"{Short(deviceName)} turning on: {string.Join(", ", codes)}");
-                ignored = codes.Any(x => x == "apply 0") && codes.All(x => x == "apply 0" || x.StartsWith("check "));
-                return ignored ? "Windows doesn't turn on Dynamic refresh rate for this display."
-                               : "Windows didn't turn on Dynamic refresh rate (" + string.Join(", ", codes) + ").";
+                // The panel was at topHz for all of these, so Windows' refusals are its real answer for that rate
+                failure = codes.All(x => x.StartsWith("check ")) ? DrrFailure.Refused
+                        : codes.All(x => x == "apply 0" || x.StartsWith("check ")) ? DrrFailure.Ignored
+                        : DrrFailure.Error;
+                Log($"{Short(deviceName)} turning on: {string.Join(", ", codes)} → {failure}");
+                return failure == DrrFailure.Refused ? $"Windows doesn't offer Dynamic refresh rate at {topHz} Hz for this display."
+                     : failure == DrrFailure.Ignored ? "Windows doesn't turn on Dynamic refresh rate for this display."
+                     : "Windows didn't turn on Dynamic refresh rate (" + string.Join(", ", codes) + ").";
             }
             catch (Exception ex) { Log($"{Short(deviceName)} turning on failed: {ex.Message}"); return "Couldn't turn on Dynamic refresh rate: " + ex.Message; }
         }
@@ -546,27 +559,31 @@ namespace PowerHz
         /// <summary>
         /// Sets a fixed rate, turning Dynamic refresh rate off if it's on (drrOn: as last read; false skips
         /// that request). Returns null on success.
-        /// To another rate, the rate is set first: if that also ended Dynamic, it's one mode switch instead
-        /// of two. Dynamic is then turned off if it's still on, and the rate set again if that changed it.
+        /// While Dynamic is on, Windows reports the lower desktop rate (e.g. 60 Hz) as current, so the rate is
+        /// set even if it looks set already (force). To another rate, the rate is set first: if that also ended
+        /// Dynamic, it's one mode switch instead of two. Dynamic is then turned off if it's still on, and the
+        /// rate set again unless the panel and the desktop both run at it.
         /// </summary>
         public static string SetFixedRate(string deviceName, int hz, bool drrOn = true)
         {
             if (!drrOn || !DrrApiAvailable) return SetRate(deviceName, hz);
-            string err = null;
+            List<int> Paths(Config cfg) => cfg == null || !cfg.VirtualAware ? new List<int>() : PathsFor(cfg, deviceName);
             var c = Query(true);
-            var idx = c == null || !c.VirtualAware ? new List<int>() : PathsFor(c, deviceName);
-            if (idx.Count > 0 && !NotBoosted(c, idx) && !Near(c.PhysicalHz(idx[0]), hz))
+            var idx = Paths(c);
+            if (idx.Count == 0 || NotBoosted(c, idx)) return SetRate(deviceName, hz);
+            if (!Near(c.PhysicalHz(idx[0]), hz))
             {
-                err = SetRate(deviceName, hz);
-                c = err == null ? Query(true) : c;
-                idx = c == null || !c.VirtualAware ? new List<int>() : PathsFor(c, deviceName);
+                string err = SetRate(deviceName, hz, force: true);
+                if (err == null) { c = Query(true); idx = Paths(c); }
             }
             if (idx.Count > 0 && !NotBoosted(c, idx))
             {
-                err = DisableDrr(deviceName, c, idx);
+                string err = DisableDrr(deviceName, c, idx);
                 if (err != null) return err;
+                c = Query(true); idx = Paths(c);
             }
-            return GetCurrentRate(deviceName) == hz ? null : SetRate(deviceName, hz);
+            bool done = idx.Count > 0 && NotBoosted(c, idx) && Near(c.PhysicalHz(idx[0]), hz) && GetCurrentRate(deviceName) == hz;
+            return done ? null : SetRate(deviceName, hz, force: true);
         }
 
         static string DisableDrr(string deviceName, Config c0, List<int> i0)
@@ -735,11 +752,12 @@ namespace PowerHz
         }
 
         /// <summary>Returns null on success, otherwise an error description.</summary>
-        public static string SetRate(string deviceName, int hz)
+        /// <param name="force">Set it even if Windows already reports that rate (with Dynamic on, it reports the desktop rate).</param>
+        public static string SetRate(string deviceName, int hz, bool force = false)
         {
             var dm = NewDevMode();
             if (!EnumDisplaySettings(deviceName, ENUM_CURRENT_SETTINGS, ref dm)) return "Could not read current display mode.";
-            if (dm.dmDisplayFrequency == hz) return null;
+            if (dm.dmDisplayFrequency == hz && !force) return null;
             dm.dmDisplayFrequency = hz;
             dm.dmFields = DM_DISPLAYFREQUENCY;
 

@@ -251,12 +251,15 @@ Function ${UN}StopApp
   StrCpy $StopName "${APPNAME}"
   StrCpy $StopEvent "${EXITEVENT}"
   StrCpy $StopMutex "${APPMUTEX}"
-  ; The copy that runs is the installed one: when upgrading into another folder, that's the old folder
+  ; Usually the copy that runs is in the install folder. When upgrading into another folder, the old
+  ; folder's copy is checked too (a copy in either one is closed).
   StrCpy $StopExe "$INSTDIR\${EXENAME}"
-  ${If} $OldDir != ""
-    StrCpy $StopExe "$OldDir\${EXENAME}"
-  ${EndIf}
   Call ${UN}StopCopy
+  ${If} $OldDir != ""
+  ${AndIf} $OldDir != $INSTDIR
+    StrCpy $StopExe "$OldDir\${EXENAME}"
+    Call ${UN}StopCopy
+  ${EndIf}
 FunctionEnd
 !macroend
 !insertmacro StopAppFunction ""

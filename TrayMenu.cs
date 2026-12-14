@@ -114,7 +114,7 @@ namespace PowerHz
 
             string key = d.Key;
             if (drr)   // one "Dynamic (n Hz)" per top rate of 120 Hz or more, like Windows Settings
-                foreach (int top in RateTarget.DynamicTops(rates))
+                foreach (int top in RateTarget.DynamicTops(rates, ds))
                 {
                     int value = top;
                     bool current = d.DrrOn && new RateTarget(top, true).IsMet(d);

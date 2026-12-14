@@ -140,8 +140,13 @@ Settings → System → Display → Advanced display, and PowerHz turns it on or
 - Choose Dynamic for one power state and a fixed rate for the other, or Dynamic for both.
 - A fixed rate always turns Dynamic off; choosing Dynamic sets the screen to that top rate first.
 - When you choose Dynamic, the fixed rate chosen before is kept as the fallback. If Windows won't turn Dynamic
-  on, PowerHz sets that fixed rate straight away and tells you; if Windows ignores it on that screen,
-  Dynamic isn't offered there again (until Windows is seen with it on, e.g. after turning it on in Windows Settings).
+  on, PowerHz sets that fixed rate straight away, tells you once, and doesn't try again until the PC wakes from
+  sleep or you open its settings. If Windows says no for good, that choice isn't offered again: just that top
+  rate on a screen where Dynamic works at another (e.g. Dynamic at 144 Hz on a monitor that only does 120 and
+  240 Hz), or Dynamic altogether on a screen where it never worked (until Windows is seen with it on, e.g. after
+  turning it on in Windows Settings).
+- A new screen gets Dynamic on battery by default only once Windows has confirmed it works there; otherwise it
+  starts with fixed rates and you can choose Dynamic yourself.
 - Windows only answers whether a screen supports Dynamic while it runs at 120 Hz or more. PowerHz remembers
   screens where it works, offers it on built-in screens of 120 Hz or more, and on an external monitor once
   Windows has shown it works there (it's on, or the monitor ran at 120 Hz or more when PowerHz asked).
