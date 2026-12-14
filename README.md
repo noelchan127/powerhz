@@ -2,7 +2,7 @@
 
 *Formerly Refresh Rate Switcher. Installing PowerHz over it replaces it and keeps your settings.*
 
-<p align="center"><img src="docs/screenshots/settings-window-plugged-in.png" width="420" alt="Settings window with the built-in display set to 120 Hz plugged in and 60 Hz on battery"></p>
+<p align="center"><img src="docs/screenshots/settings-window-plugged-in.png" width="420" alt="Settings window with the built-in display set to 120 Hz plugged in and Dynamic (120 Hz) on battery"></p>
 
 ## About
 High refresh rate laptop screens look smooth but use more battery, and Windows doesn't change the
@@ -98,7 +98,7 @@ Closing the window keeps the app running in the tray.
 
 | Plugged in | On battery |
 |:---:|:---:|
-| <img src="docs/screenshots/settings-window-plugged-in.png" width="380" alt="Settings window when plugged in: built-in display now 120 Hz, using the plugged-in rate"> | <img src="docs/screenshots/settings-window-battery.png" width="380" alt="Settings window on battery: built-in display now 60 Hz, using the battery rate"> |
+| <img src="docs/screenshots/settings-window-plugged-in.png" width="380" alt="Settings window when plugged in: built-in display now 120 Hz, using the plugged-in rate"> | <img src="docs/screenshots/settings-window-battery.png" width="380" alt="Settings window on battery: built-in display now Dynamic 120 Hz, using the battery rate"> |
 
 <p align="center"><img src="docs/screenshots/settings-2displays.png" width="429" alt="Settings window with a built-in display and an external monitor, each with its own rates"><br>
 <sub>Example with an external monitor connected</sub></p>
