@@ -602,9 +602,12 @@ namespace PowerHz
             public readonly List<string> Calls = new List<string>();
             public DisplayInfo D;
             public Func<int, DrrFailure> Dynamic = top => DrrFailure.None;   // what Windows does when asked for Dynamic
+            public bool FixedFails, LastCheck;
             public string SetFixedRate(string dev, int hz, bool drrOn)
             {
                 Calls.Add($"fixed {hz}");
+                LastCheck = drrOn;
+                if (FixedFails) return "driver busy";
                 D.DrrOn = false; D.CurrentHz = hz; D.PhysicalHz = hz;
                 return null;
             }
@@ -715,6 +718,28 @@ namespace PowerHz
                 Check(ds.DrrRefused && d.CurrentHz == 60, "ignored by Windows: fixed 60 Hz, Dynamic not offered again");
                 d.DrrOn = true; d.PhysicalHz = 240;   // …until it's seen on (e.g. turned on in Windows Settings)
                 Check(TrayApp.DecideDrr(d, ds, mon, true, false, false, () => null, out _) && !ds.DrrRefused && ds.DrrKnown, "seen on later: offered again");
+            }
+
+            // 7. Dynamic turned off leaving the desktop at 60 Hz and the panel at 120 Hz: 60 Hz isn't "already set"
+            {
+                var d = Screen(true);
+                d.CurrentHz = 60; d.PhysicalHz = 120;
+                var ds = new DisplaySettings { Key = d.Key, Managed = true, PluggedInHz = 240, BatteryHz = 60 };
+                var drv = new FakeDriver { D = d };
+                string r = Pass(d, ds, false, false, new ApplyCache(), new HashSet<string>(), drv, () => null);
+                Check(r == "fixed 60" && drv.LastCheck, $"desktop 60 Hz but panel 120 Hz: set again, checking the panel [{r}]");
+                Check(new RateTarget(60, false).IsMet(new DisplayInfo { CurrentHz = 60, PhysicalHz = 59.94 }) &&
+                      new RateTarget(60, false).IsMet(new DisplayInfo { CurrentHz = 60 }), "…59.94 Hz panels and unreported panel rates still count as 60 Hz");
+            }
+
+            // 8. Neither Dynamic nor the fallback could be set: the message says so (not "Using 60 Hz instead")
+            {
+                var d = Screen(true);
+                var ds = new DisplaySettings { Key = d.Key, Managed = true, PluggedInHz = 240, BatteryHz = 60, DrrKnown = true };
+                TrayApp.Store(ds, false, 240, true);
+                var o = TrayApp.ApplyDisplay(d, ds, false, mon, true, false, new ApplyCache(), new HashSet<string>(),
+                                             new FakeDriver { D = d, Dynamic = top => DrrFailure.Error, FixedFails = true });
+                Check(o.NoticeText.Contains("couldn't be set either") && o.Retry, $"fallback failed too: said so, and retried [{o.NoticeText}]");
             }
 
             // 6. Fixed rates still switch and retry as before

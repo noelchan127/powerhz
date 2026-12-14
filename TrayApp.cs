@@ -144,7 +144,8 @@ namespace PowerHz
             {
                 // Windows' dry-run answer, asked once per display and resolution (again after waking, or when
                 // the settings window opens if the answer wasn't yes)
-                if (!_drr.TryGetValue(k, out bool? a))
+                // An "unknown" (asked below 120 Hz) is asked again once the panel runs at 120 Hz or more
+                if (!_drr.TryGetValue(k, out bool? a) || (a == null && d.PhysicalHz >= NativeDisplay.DrrMinHz - 0.5))
                     _drr[k] = a = NativeDisplay.CheckDrrSupport(d.DeviceName, rates.Max(), RateTarget.BaseHz(rates));
                 return a;
             }, out bool changed);
@@ -226,7 +227,9 @@ namespace PowerHz
             o.DriverCalled = true;
             if (!target.Dynamic)
             {
-                string err = driver.SetFixedRate(d.DeviceName, target.Hz, d.DrrOn);
+                // Dynamic on, or the desktop and panel rates differ: SetFixedRate reads the panel's state itself
+                bool check = d.DrrOn || !RateTarget.PanelAt(d, d.CurrentHz);
+                string err = driver.SetFixedRate(d.DeviceName, target.Hz, check);
                 if (err == null) { cache.Succeeded(d.Key, d.DeviceName, target.Code, ac); o.Set = target.Text; return o; }
                 int tries = cache.Failed(d.Key, d.DeviceName, target.Code, ac);
                 if (tries < ApplyCache.MaxTries) o.Retry = true;
@@ -257,7 +260,8 @@ namespace PowerHz
             if (err2 == null) cache.Succeeded(d.Key, d.DeviceName, fallback.Code, ac);
             else if (cache.Failed(d.Key, d.DeviceName, fallback.Code, ac) < ApplyCache.MaxTries) o.Retry = true;
             o.NoticeTitle = final ? "Dynamic refresh rate isn't available" : "Couldn't turn on Dynamic refresh rate";
-            o.NoticeText = $"{d.Name}: {e} Using {fallback.Text} instead.";
+            o.NoticeText = err2 == null ? $"{d.Name}: {e} Using {fallback.Text} instead."
+                                        : $"{d.Name}: {e} {fallback.Text} couldn't be set either – {err2}";
             o.NoticeIsWarning = !final;
             return o;
         }

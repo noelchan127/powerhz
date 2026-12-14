@@ -570,7 +570,9 @@ namespace PowerHz
             List<int> Paths(Config cfg) => cfg == null || !cfg.VirtualAware ? new List<int>() : PathsFor(cfg, deviceName);
             var c = Query(true);
             var idx = Paths(c);
-            if (idx.Count == 0 || NotBoosted(c, idx)) return SetRate(deviceName, hz);
+            // Not Dynamic: one switch. Forced if the panel runs at another rate than Windows reports as current
+            // (Dynamic turned off without restoring the desktop rate leaves it that way).
+            if (idx.Count == 0 || NotBoosted(c, idx)) return SetRate(deviceName, hz, force: idx.Count > 0 && !Near(c.PhysicalHz(idx[0]), hz));
             if (!Near(c.PhysicalHz(idx[0]), hz))
             {
                 string err = SetRate(deviceName, hz, force: true);

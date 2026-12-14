@@ -101,10 +101,15 @@ namespace PowerHz
         /// <summary>
         /// True if the display already shows this. With Dynamic on, Windows reports the lower desktop rate as
         /// current, so the panel's rate is compared: Dynamic up to 120 Hz isn't Dynamic up to 240 Hz.
+        /// A fixed rate also checks the panel's rate where Windows reports it: Dynamic can be turned off leaving
+        /// the desktop rate (what Windows reports as current) below the panel's.
         /// </summary>
         public bool IsMet(DisplayInfo d) =>
-            Dynamic ? d.DrrOn && (d.PhysicalHz <= 0 || Math.Abs(d.PhysicalHz - Hz) < 1.5)
-                    : !d.DrrOn && d.CurrentHz == Hz;
+            Dynamic ? d.DrrOn && PanelAt(d, Hz)
+                    : !d.DrrOn && d.CurrentHz == Hz && PanelAt(d, Hz);
+
+        /// <summary>The panel runs at about hz, or Windows doesn't report its rate.</summary>
+        public static bool PanelAt(DisplayInfo d, int hz) => d.PhysicalHz <= 0 || Math.Abs(d.PhysicalHz - hz) < 1.5;
 
         /// <summary>The rate Dynamic drops to when nothing moves: 60 Hz, or the lowest rate if there's no 60.</summary>
         public static int BaseHz(List<int> rates) => rates.Contains(60) || rates.Count == 0 ? 60 : rates.Min();
