@@ -28,7 +28,7 @@ namespace PowerHz
             var main = NativeDisplay.MainDisplay(displays);
 
             string headerText = displays.Count <= 1
-                ? $"{AppInfo.StateName(ac)} · now {(main != null && main.DrrOn ? "Dynamic" : (main != null ? main.CurrentHz : 0) + " Hz")}"
+                ? $"{AppInfo.StateName(ac)} · now {Now(main)}"
                 : $"{AppInfo.StateName(ac)} · {displays.Count} displays";
             menu.Items.Add(new ToolStripMenuItem(headerText) { Enabled = false });
             menu.Items.Add(new ToolStripSeparator());
@@ -63,7 +63,7 @@ namespace PowerHz
                 {
                     var ds = s.Get(d.Key);
                     bool managed = ds != null && ds.Managed;
-                    var sub = new ToolStripMenuItem($"{d.Name} · {(d.DrrOn ? "Dynamic" : d.CurrentHz + " Hz")}" + (managed ? "" : "  (not switched)"));
+                    var sub = new ToolStripMenuItem($"{d.Name} · {Now(d)}" + (managed ? "" : "  (not switched)"));
                     var manage = new ToolStripMenuItem("Switch this display") { Checked = managed };
                     string key = d.Key;
                     manage.Click += (o, e) => host.SetManaged(key, !managed);
@@ -99,6 +99,8 @@ namespace PowerHz
             menu.Items.Add(exit);
         }
 
+        static string Now(DisplayInfo d) => d == null ? "0 Hz" : d.DrrOn ? $"Dynamic {d.ShownHz} Hz" : $"{d.CurrentHz} Hz";
+
         static ToolStripMenuItem RateMenu(string title, bool forAC, DisplayInfo d, DisplaySettings ds,
                                           List<int> rates, bool onAC, IAppHost host, Font bold)
         {
@@ -111,14 +113,16 @@ namespace PowerHz
                 m.DropDownItems.Add(new ToolStripMenuItem("No rates reported by driver") { Enabled = false });
 
             string key = d.Key;
-            if (drr)
-            {
-                int max = rates.Max();
-                var dyn = new ToolStripMenuItem($"Dynamic ({max} Hz)" + (d.DrrOn ? "   (current)" : ""))
-                { Checked = target.Hz > 0 && target.Dynamic };
-                dyn.Click += (o, e) => host.SetRate(key, forAC, max, dynamic: true);
-                m.DropDownItems.Add(dyn);
-            }
+            if (drr)   // one "Dynamic (n Hz)" per top rate of 120 Hz or more, like Windows Settings
+                foreach (int top in RateTarget.DynamicTops(rates))
+                {
+                    int value = top;
+                    bool current = d.DrrOn && new RateTarget(top, true).IsMet(d);
+                    var dyn = new ToolStripMenuItem($"Dynamic ({top} Hz)" + (current ? "   (current)" : ""))
+                    { Checked = target.Hz > 0 && target.Dynamic && target.Hz == top };
+                    dyn.Click += (o, e) => host.SetRate(key, forAC, value, dynamic: true);
+                    m.DropDownItems.Add(dyn);
+                }
             foreach (int hz in rates.OrderByDescending(r => r))
             {
                 int value = hz;

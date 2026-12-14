@@ -36,6 +36,8 @@ Var OldDir             ; where an earlier version was installed
 Var LegacyDir          ; where Refresh Rate Switcher (the old name) is installed, if it is
 Var StopEvent          ; StopApp: exit signal, single-instance mutex and exe of the copy to close
 Var StopMutex
+Var StopName           ; the app's name in the "still running" message
+Var LegacyRun          ; Refresh Rate Switcher's startup entry (also found for a copy that was never installed)
 Var StopExe
 
 Name "${APPNAME}"
@@ -105,9 +107,12 @@ Function .onInit
     StrCpy $LegacyDir "$LOCALAPPDATA\Programs\${OLDNAME}"
   ${EndIf}
 
+  ReadRegStr $LegacyRun HKCU "${RUNKEY}" "${OLDID}"
+
   ${If} $OldDir != ""
     !insertmacro ReadStartupChoice "${APPID}"
   ${ElseIf} $LegacyDir != ""
+  ${OrIf} $LegacyRun != ""
     !insertmacro ReadStartupChoice "${OLDID}"   ; keep the choice made for the old version
   ${EndIf}
   ; Command-line overrides (mainly for silent installs)
@@ -219,13 +224,13 @@ Function ${UN}StopCopy
   !insertmacro WaitExeFree
   ${If} $R9 == 1
     ; The path goes through an environment variable so no quoting can break the command
-    System::Call 'kernel32::SetEnvironmentVariableW(t "RRS_INSTALLED_EXE", t "$StopExe")'
+    System::Call 'kernel32::SetEnvironmentVariableW(t "POWERHZ_STOP_EXE", t "$StopExe")'
     StrCpy $R5 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"   ; 64-bit PowerShell from this 32-bit setup
     ${IfNot} ${FileExists} $R5
       StrCpy $R5 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
     ${EndIf}
     ; Only needed for 1.2.1 and older. A process of the same user needs no -Force, and an inline command needs no execution-policy change
-    nsExec::Exec `"$R5" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -eq $$env:RRS_INSTALLED_EXE } | ForEach-Object { Stop-Process -Id $$_.ProcessId }"`
+    nsExec::Exec `"$R5" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -eq $$env:POWERHZ_STOP_EXE } | ForEach-Object { Stop-Process -Id $$_.ProcessId }"`
     Pop $R4
     !insertmacro WaitExeFree
   ${EndIf}
@@ -233,19 +238,24 @@ Function ${UN}StopCopy
   ${DoWhile} $R9 == 1
     ${If} ${Silent}
       SetErrorLevel 2
-      DetailPrint "${APPNAME} is still running and couldn't be closed."
+      DetailPrint "$StopName is still running and couldn't be closed."
       Abort
     ${EndIf}
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${APPNAME} is still running.$\r$\n$\r$\nClose it from its tray icon (right-click, then Exit), then click Retry." IDRETRY +2
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$StopName is still running.$\r$\n$\r$\nClose it from its tray icon (right-click, then Exit), then click Retry." IDRETRY +2
       Abort
     !insertmacro WaitExeFree
   ${Loop}
 FunctionEnd
 
 Function ${UN}StopApp
+  StrCpy $StopName "${APPNAME}"
   StrCpy $StopEvent "${EXITEVENT}"
   StrCpy $StopMutex "${APPMUTEX}"
+  ; The copy that runs is the installed one: when upgrading into another folder, that's the old folder
   StrCpy $StopExe "$INSTDIR\${EXENAME}"
+  ${If} $OldDir != ""
+    StrCpy $StopExe "$OldDir\${EXENAME}"
+  ${EndIf}
   Call ${UN}StopCopy
 FunctionEnd
 !macroend
@@ -255,11 +265,36 @@ FunctionEnd
 ; Refresh Rate Switcher (the old name) in $LegacyDir: close it and remove it. Its settings are left
 ; in place: PowerHz moves them to its own key the first time it starts.
 Function RemoveLegacyApp
-  ${If} $LegacyDir == ""
-    Return
-  ${EndIf}
+  StrCpy $StopName "${OLDNAME}"
   StrCpy $StopEvent "${OLDEXITEVENT}"
   StrCpy $StopMutex "${OLDAPPMUTEX}"
+  ${If} $LegacyDir == ""
+    ; Not installed, but a copy run from elsewhere may start with Windows: close it and remove that
+    ; entry, so the two apps don't both switch rates. Its files aren't ours to delete.
+    ${If} $LegacyRun == ""
+      Return
+    ${EndIf}
+    StrCpy $StopExe ""
+    StrCpy $R0 $LegacyRun 1
+    ${If} $R0 == '"'                     ; "C:\path\RefreshRateSwitcher.exe" --background
+      StrCpy $R1 1
+      ${Do}
+        StrCpy $R0 $LegacyRun 1 $R1
+        ${If} $R0 == '"'
+        ${OrIf} $R0 == ""
+          ${ExitDo}
+        ${EndIf}
+        IntOp $R1 $R1 + 1
+      ${Loop}
+      IntOp $R1 $R1 - 1
+      StrCpy $StopExe $LegacyRun $R1 1
+    ${EndIf}
+    Call StopCopy
+    DeleteRegValue HKCU "${RUNKEY}" "${OLDID}"
+    DeleteRegValue HKCU "${APPROVEDKEY}" "${OLDID}"
+    DetailPrint "Removed the startup entry of ${OLDNAME} (now called ${APPNAME})."
+    Return
+  ${EndIf}
   StrCpy $StopExe "$LegacyDir\${OLDEXE}"
   Call StopCopy
 

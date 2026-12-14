@@ -2,7 +2,8 @@ Windows tray app that sets the display refresh rate automatically when you plug 
 
 ### What's new in 1.3.0
 - **New name: PowerHz** (formerly Refresh Rate Switcher). Installing PowerHz replaces Refresh Rate Switcher: it closes and removes the old app, keeps your "start with Windows" choice, and takes over your settings.
-- **Windows 11 Dynamic refresh rate (DRR).** On screens that support it, each power state can now be set to **Dynamic**: full speed when something on screen moves, a lower rate when nothing does. For example, a fixed 120 Hz when plugged in and Dynamic (120 Hz) on battery. New laptops with DRR get Dynamic on battery by default. The app no longer turns DRR off unless you choose a fixed rate.
+- **Windows 11 Dynamic refresh rate (DRR).** On screens that support it, each power state can now be set to **Dynamic**: full speed when something on screen moves, a lower rate when nothing does. For example, a fixed 120 Hz when plugged in and Dynamic (120 Hz) on battery. Monitors with more than one Dynamic option (e.g. 120 and 240 Hz) get each of them. New laptops with DRR get Dynamic on battery by default, and the tray icon shows a small bar while Dynamic is on. The app no longer turns DRR off unless you choose a fixed rate.
+- **Copy system info** now includes your graphics card and driver version.
 - **Report a problem** link on the About tab, and a bug report form on GitHub. Security problems still go through the private reporting form.
 - About tab: link to all my apps at [noelchan127.github.io](https://noelchan127.github.io/).
 

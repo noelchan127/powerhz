@@ -105,8 +105,8 @@ namespace PowerHz
                     Check(Math.Abs(Math.Round(d.PhysicalHz) - d.CurrentHz) <= 1,
                           $"{d.ShortDeviceName} physical rate from Windows' display configuration ({d.PhysicalHz:0.###} Hz) matches the current rate");
                 sw.Restart();
-                bool drr = NativeDisplay.CheckDrrSupport(d.DeviceName, rates.Count > 0 ? rates.Max() : 0);
-                Info($"{d.ShortDeviceName} supports dynamic refresh rate: {drr} (asked in {sw.ElapsedMilliseconds} ms)");
+                bool? drr = NativeDisplay.CheckDrrSupport(d.DeviceName, rates.Count > 0 ? rates.Max() : 0);
+                Info($"{d.ShortDeviceName} supports dynamic refresh rate: {(drr == null ? "unknown (below 120 Hz)" : drr.ToString())} (asked in {sw.ElapsedMilliseconds} ms)");
                 Check(NativeDisplay.GetDisplays().First(x => x.DeviceName == d.DeviceName).CurrentHz == d.CurrentHz && !NativeDisplay.GetDisplays().First(x => x.DeviceName == d.DeviceName).DrrOn == !d.DrrOn,
                       $"{d.ShortDeviceName} the dynamic refresh rate check changed nothing");
             }
@@ -401,6 +401,8 @@ namespace PowerHz
                 using (var k = Registry.CurrentUser.CreateSubKey(Settings.LegacyKeyPath))
                 {
                     k.SetValue("Enabled", 1); k.SetValue("Notifications", 0);
+                    // A value .NET can't read back must not stop the move (hand-edited or left by another tool)
+                    try { k.SetValue("Junk", new byte[0], RegistryValueKind.None); } catch { }
                     using (var d = k.CreateSubKey(@"Displays\internal"))
                     { d.SetValue("Key", "internal"); d.SetValue("Name", "Built-in display"); d.SetValue("Managed", 1); d.SetValue("PluggedInHz", 120); d.SetValue("BatteryHz", 48); }
                     using (var d = k.CreateSubKey(@"Displays\path://?/DISPLAY#GSM5B7F"))
@@ -503,6 +505,58 @@ namespace PowerHz
                 Settings.KeyPath = original;
             }
 
+            // Several Dynamic options (e.g. a monitor with Dynamic 120 Hz and Dynamic 240 Hz)
+            var mon = new List<int> { 60, 120, 144, 240 };
+            Check(string.Join(",", RateTarget.DynamicTops(mon)) == "240,144,120" && RateTarget.DynamicTops(new List<int> { 48, 60 }).Count == 0, "Dynamic top rates: every rate of 120 Hz or more, highest first");
+            var m = new DisplaySettings { Managed = true, PluggedInHz = 240, BatteryHz = 60 };
+            TrayApp.Store(m, false, 120, true);
+            var t120 = RateTarget.For(m, false, mon, true);
+            Check(t120.Dynamic && t120.Hz == 120 && m.BatteryHz == 60 && m.BatteryDynamicHz == 120, "choosing Dynamic (120 Hz) keeps 60 Hz as the fallback");
+            TrayApp.Store(m, false, 240, true);
+            Check(RateTarget.For(m, false, mon, true).Hz == 240, "…then Dynamic (240 Hz)");
+            var on120 = new DisplayInfo { DrrOn = true, PhysicalHz = 120, CurrentHz = 60 };
+            Check(t120.IsMet(on120) && !RateTarget.For(m, false, mon, true).IsMet(on120),
+                  "Dynamic up to 120 Hz on: met for Dynamic (120 Hz), not for Dynamic (240 Hz)");
+            Check(RateTarget.For(new DisplaySettings { BatteryHz = 60, BatteryDynamic = true }, false, mon, true).Hz == 240,
+                  "Dynamic with no top chosen (older settings): the highest");
+            Check(RateTarget.For(m, false, new List<int> { 60, 120 }, true).Hz == 120, "chosen top no longer offered: the nearest one");
+
+            // When to offer Dynamic (the 60 Hz case: Windows can't be asked below 120 Hz)
+            var panel60 = new DisplayInfo { IsInternal = true, CurrentHz = 60, PhysicalHz = 60 };
+            var ext = new DisplayInfo { IsInternal = false, CurrentHz = 60, PhysicalHz = 60 };
+            var r120 = new List<int> { 48, 60, 120 };
+            bool asked = false;
+            Func<bool?> unknown = () => { asked = true; return null; };
+            Check(TrayApp.DecideDrr(panel60, new DisplaySettings(), r120, true, unknown, out _) && asked,
+                  "built-in screen at 60 Hz, never seen: Dynamic offered (can't be asked at 60 Hz)");
+            Check(!TrayApp.DecideDrr(ext, new DisplaySettings(), r120, true, unknown, out _), "external monitor at 60 Hz, never seen: not offered");
+            var known = new DisplaySettings { DrrKnown = true };
+            asked = false;
+            Check(TrayApp.DecideDrr(ext, known, r120, true, unknown, out _) && !asked, "known to work: offered without asking Windows");
+            var yes = new DisplaySettings();
+            Check(TrayApp.DecideDrr(ext, yes, r120, true, () => true, out bool ch) && yes.DrrKnown && ch, "Windows says yes: remembered");
+            Check(!TrayApp.DecideDrr(panel60, new DisplaySettings(), r120, true, () => false, out _), "Windows says no at 120 Hz+: not offered");
+            Check(!TrayApp.DecideDrr(panel60, new DisplaySettings { DrrRefused = true, DrrKnown = false }, r120, true, () => true, out _),
+                  "Windows ignored it here before: not offered");
+            var refused = new DisplaySettings { DrrRefused = true };
+            Check(TrayApp.DecideDrr(new DisplayInfo { DrrOn = true }, refused, r120, true, () => false, out bool ch2) && !refused.DrrRefused && refused.DrrKnown && ch2,
+                  "seen on (e.g. turned on in Windows Settings): offered again and remembered");
+            Check(!TrayApp.DecideDrr(panel60, known, new List<int> { 48, 60 }, true, unknown, out _), "no rate of 120 Hz or more: not offered");
+            Check(!TrayApp.DecideDrr(panel60, known, r120, false, unknown, out _), "Windows 10: not offered");
+
+            // Tray tooltip: Windows Forms allows 63 characters; the longest cases fit without cutting
+            var dynOn = new DisplayInfo { DrrOn = true, PhysicalHz = 240, CurrentHz = 60 };
+            var tips = new[]
+            {
+                TrayApp.Tooltip(true, false, dynOn, 1, 1, new RateTarget(240, true), new RateTarget(240, true)),
+                TrayApp.Tooltip(true, true, dynOn, 1, 1, new RateTarget(165, false), new RateTarget(120, true)),
+                TrayApp.Tooltip(true, false, dynOn, 12, 12, null, null),
+                TrayApp.Tooltip(false, false, dynOn, 1, 1, null, null),
+            };
+            foreach (var tip in tips) Info("tooltip: " + tip.Replace("\n", " | "));
+            Check(tips.All(x => x.Length <= 63) && tips[0] == "Dynamic 240 Hz · On battery\nAC Dyn 240 · Battery Dyn 240",
+                  $"tooltips fit in 63 characters (longest {tips.Max(x => x.Length)})");
+
             // Re-apply bookkeeping: switching between Dynamic and fixed at the same top rate is a change
             var c = new ApplyCache();
             c.Succeeded("internal", @"\\.\DISPLAY1", bat.Code, false);
@@ -517,8 +571,9 @@ namespace PowerHz
                 TrayMenu.Build(menu, host);
                 var t = MenuTexts(menu.Items);
                 foreach (var line in t) Info(line);
-                Check(t.Any(x => x.StartsWith("On battery: Dynamic (165 Hz)")) && t.Any(x => x.Trim() == "[x] Dynamic (165 Hz)"),
-                      "menu: Dynamic offered and ticked for the battery");
+                Check(t.Any(x => x.StartsWith("On battery: Dynamic (165 Hz)")) && t.Any(x => x.Trim() == "[x] Dynamic (165 Hz)") &&
+                      t.Any(x => x.Trim() == "Dynamic (120 Hz)"),
+                      "menu: Dynamic (165 Hz) ticked for the battery, Dynamic (120 Hz) offered too");
                 Check(t.Any(x => x.StartsWith("Plugged in: 165 Hz")), "menu: plugged in still a fixed rate");
                 var noDyn = new FakeHost(new List<DisplayInfo> { Laptop()[1] }, ac: false);
                 TrayMenu.Build(menu, noDyn);
@@ -661,12 +716,7 @@ namespace PowerHz
             public bool DrrSupported(DisplayInfo d) => FakeDrr(d);
             public void SetEnabled(bool on) => Settings.Enabled = on;
             public void SetManaged(string key, bool on) => Settings.Get(key).Managed = on;
-            public void SetRate(string key, bool forAC, int hz, bool dynamic = false)
-            {
-                var d = Settings.Get(key);
-                if (dynamic && d.Hz(forAC) > 0) hz = d.Hz(forAC);
-                if (forAC) { d.PluggedInHz = hz; d.PluggedInDynamic = dynamic; } else { d.BatteryHz = hz; d.BatteryDynamic = dynamic; }
-            }
+            public void SetRate(string key, bool forAC, int hz, bool dynamic = false) => TrayApp.Store(Settings.Get(key), forAC, hz, dynamic);
             public void SetNotifications(bool on) => Settings.Notifications = on;
             public bool StartupEnabled { get; set; } = true;
             public void OpenSettings(bool about = false) { }
@@ -718,6 +768,7 @@ namespace PowerHz
                 {
                     var host = scale == 1f && !about ? new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false)
                                                      : new FakeHost(Laptop(), ac: true);
+                    host.SetRate("internal", false, 165, dynamic: true);   // "Dynamic (165 Hz)" shown and selected
                     long before = GC.GetTotalMemory(true);
                     using (var f = new SettingsForm(host, about, scale))
                     {
@@ -756,8 +807,23 @@ namespace PowerHz
                                 manage.Checked = true;
                                 Check(host.Settings.Displays.Values.Count(d => d.Managed) >= 2, "ticking 'Switch this display' enables it");
                             }
+                            var bat = combos[1];
+                            Check(bat.Text == "Dynamic (165 Hz)" && bat.Items.Cast<object>().Count(i => i.ToString().StartsWith("Dynamic")) == 2,
+                                  $"Dynamic (165 Hz) selected, Dynamic (120 Hz) offered too ({bat.Text})");
                             f.RefreshState();
                             Check(true, "RefreshState after changes");
+                            // Windows turns Dynamic on outside the app while the window is open: the longer status
+                            // line wraps under the drop-downs instead of widening or clipping the window
+                            int w0 = f.Width;
+                            var d0 = host.Displays()[0];
+                            d0.DrrOn = true; d0.PhysicalHz = 120; d0.CurrentHz = 60;
+                            f.RefreshState();
+                            Application.DoEvents();
+                            var clipped2 = new List<string>();
+                            FindClipped(f, clipped2);
+                            Check(clipped2.Count == 0 && f.Width == w0, $"{name}: longer status line wraps, window width unchanged ({w0} → {f.Width})" +
+                                  (clipped2.Count > 0 ? " → " + string.Join("; ", clipped2) : ""));
+                            d0.DrrOn = false; d0.PhysicalHz = 0; d0.CurrentHz = 165;
                         }
                         f.Close();
                     }
@@ -769,8 +835,10 @@ namespace PowerHz
             // Example for the README: a laptop with one external monitor, both switched
             var l = Laptop();
             l[0].Width = 2880; l[0].Height = 1800; l[0].CurrentHz = 120;
-            var readme = new FakeHost(new List<DisplayInfo> { l[0], l[3] }, ac: true);
+            l[0].DrrOn = true; l[0].PhysicalHz = 120; l[0].CurrentHz = 60;   // Dynamic on, as Windows reports it
+            var readme = new FakeHost(new List<DisplayInfo> { l[0], l[3] }, ac: false);
             foreach (var ds in readme.Settings.Displays.Values) { ds.Managed = true; ds.BatteryHz = 60; }
+            readme.SetRate("internal", false, 120, dynamic: true);
             using (var f = new SettingsForm(readme))
             {
                 f.StartPosition = FormStartPosition.Manual;

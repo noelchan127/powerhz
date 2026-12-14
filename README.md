@@ -131,19 +131,24 @@ This closes the app and removes files, the Start Menu entry, the startup entry (
 Startup apps setting for it) and saved settings.
 
 ## Dynamic refresh rate
-Windows 11's Dynamic refresh rate (DRR) needs a built-in laptop screen with variable refresh rate (VRR)
-running at 120 Hz or more, and a graphics driver that supports it. (If Dynamic is already on for an external
-monitor, PowerHz shows it too.) Where Windows supports it,
-PowerHz offers **Dynamic (*xx* Hz)** at the top of each rate list, next to the fixed rates. It's the same
-setting as "Dynamic" in Settings → System → Display → Advanced display, and PowerHz turns it on or off as the
-power source changes.
+Windows 11's Dynamic refresh rate (DRR) needs a screen with variable refresh rate (VRR) that runs at 120 Hz or
+more, and a graphics driver that supports it. Where Windows supports it, PowerHz offers **Dynamic (*xx* Hz)** at
+the top of each rate list, next to the fixed rates: one for each rate of 120 Hz or more, like Windows Settings
+(for example a monitor with both Dynamic (120 Hz) and Dynamic (240 Hz)). It's the same setting as "Dynamic" in
+Settings → System → Display → Advanced display, and PowerHz turns it on or off as the power source changes.
 
 - Choose Dynamic for one power state and a fixed rate for the other, or Dynamic for both.
-- A fixed rate always turns Dynamic off, and choosing Dynamic sets the screen's highest rate.
-- Displays without DRR (and Windows 10) show only fixed rates. If Windows refuses to turn Dynamic on, PowerHz
-  uses the display's highest fixed rate instead and tells you once.
-- **Copy system info** (About tab) shows each display's Dynamic refresh rate state and what PowerHz asked
-  Windows, which helps if something doesn't work on your laptop.
+- A fixed rate always turns Dynamic off; choosing Dynamic sets the screen to that top rate first.
+- When you choose Dynamic, the fixed rate chosen before is kept as the fallback. If Windows won't turn Dynamic
+  on, PowerHz sets that fixed rate straight away and tells you; if Windows ignores it on that screen,
+  Dynamic isn't offered there again (until Windows is seen with it on, e.g. after turning it on in Windows Settings).
+- Windows only answers whether a screen supports Dynamic while it runs at 120 Hz or more. PowerHz remembers
+  screens where it works, offers it on built-in screens of 120 Hz or more, and on an external monitor once
+  Windows has shown it works there (it's on, or the monitor ran at 120 Hz or more when PowerHz asked).
+- Displays without DRR, and Windows 10, show only fixed rates.
+- The tray icon has a short bar under the number while Dynamic is on.
+- **Copy system info** (About tab) shows each display's Dynamic refresh rate state, your graphics driver, and
+  what PowerHz asked Windows, which helps if something doesn't work on your PC.
 
 ## Known limitations
 - Laptop vendor utilities (e.g. Armoury Crate, Lenovo Vantage, Dell/HP tools) that also change the refresh rate

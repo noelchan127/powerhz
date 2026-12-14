@@ -134,8 +134,14 @@ namespace PowerHz
             var copy = new Button { Text = "Copy system info", AutoSize = true, Margin = new Padding(3, 10, 3, 0) };
             copy.Click += (s, e) =>
             {
+                Cursor = Cursors.WaitCursor;
                 try { Clipboard.SetText(DiagnosticText(_host)); copy.Text = "Copied ✓"; }
                 catch { copy.Text = "Couldn't copy"; }
+                finally { Cursor = Cursors.Default; }
+                // Back to normal after a few seconds, so copying again shows it worked again
+                var t = new Timer { Interval = 3000 };
+                t.Tick += (o, a) => { t.Dispose(); if (!copy.IsDisposed) copy.Text = "Copy system info"; };
+                t.Start();
             };
             _aboutBody.Controls.Add(copy);
             _aboutBody.Controls.Add(Wrap("Paste this into your report so I can see your display setup.", grey: true));
@@ -262,11 +268,12 @@ namespace PowerHz
                 var rates = _host.Rates(d);
                 row.Rates = rates.ToList();
                 row.Drr = rates.Count > 0 && _host.DrrSupported(d);
-                if (row.Drr)
-                {
-                    row.AC.Items.Add(new RateItem { Hz = rates.Max(), Dynamic = true });
-                    row.Battery.Items.Add(new RateItem { Hz = rates.Max(), Dynamic = true });
-                }
+                if (row.Drr)   // one "Dynamic (n Hz)" per top rate of 120 Hz or more, like Windows Settings
+                    foreach (int top in RateTarget.DynamicTops(rates))
+                    {
+                        row.AC.Items.Add(new RateItem { Hz = top, Dynamic = true });
+                        row.Battery.Items.Add(new RateItem { Hz = top, Dynamic = true });
+                    }
                 foreach (var hz in rates.OrderByDescending(r => r))
                 {
                     row.AC.Items.Add(new RateItem { Hz = hz });
@@ -330,8 +337,8 @@ namespace PowerHz
                     bool hasRates = row.AC.Items.Count > 0;
                     // Rates can be chosen while auto-switch is off, ready for when it's turned on
                     row.AC.Enabled = row.Battery.Enabled = managed && hasRates;
-                    if (!row.AC.DroppedDown) Select(row.AC, ds?.PluggedInHz ?? 0, row.Drr && ds != null && ds.PluggedInDynamic);
-                    if (!row.Battery.DroppedDown) Select(row.Battery, ds?.BatteryHz ?? 0, row.Drr && ds != null && ds.BatteryDynamic);
+                    if (!row.AC.DroppedDown) Select(row.AC, RateTarget.For(ds, true, row.Rates, row.Drr));
+                    if (!row.Battery.DroppedDown) Select(row.Battery, RateTarget.For(ds, false, row.Rates, row.Drr));
 
                     var target = RateTarget.For(ds, ac, row.Rates, row.Drr);
                     string state = !hasRates ? "no refresh rates reported by the driver"
@@ -340,21 +347,18 @@ namespace PowerHz
                                  : target.Hz > 0 && !target.IsMet(d)
                                      ? $"changed outside this app; {target.Text} at the next plug-in or unplug"
                                  : "using the " + (ac ? "plugged-in" : "battery") + " rate";
-                    string now = d.DrrOn ? $"Dynamic (up to {d.ShownHz} Hz)" : $"{d.CurrentHz} Hz";
+                    string now = d.DrrOn ? $"Dynamic {d.ShownHz} Hz" : $"{d.CurrentHz} Hz";
                     row.Info.Text = $"Now {now} at {d.Width} × {d.Height} · {state}";
                 }
             }
             finally { _loading = false; }
         }
 
-        static void Select(ComboBox c, int hz, bool dynamic)
+        static void Select(ComboBox c, RateTarget t)
         {
             var items = c.Items.Cast<RateItem>().ToList();
-            if (items.Count == 0 || hz <= 0) { c.SelectedIndex = -1; return; }
-            if (dynamic && items.Any(i => i.Dynamic)) { c.SelectedIndex = items.FindIndex(i => i.Dynamic); return; }
-            var fixedRates = items.Where(i => !i.Dynamic).ToList();
-            int nearest = NativeDisplay.Nearest(fixedRates.Select(i => i.Hz).ToList(), hz);
-            c.SelectedIndex = items.FindIndex(i => !i.Dynamic && i.Hz == nearest);
+            int i = t.Hz <= 0 ? -1 : items.FindIndex(x => x.Dynamic == t.Dynamic && x.Hz == t.Hz);
+            if (c.SelectedIndex != i) c.SelectedIndex = i;
         }
 
         /// <summary>Called by the app after power, display or setting changes.</summary>
@@ -375,13 +379,21 @@ namespace PowerHz
                 ResumeLayout(true);
             }
             LoadState();
-            if (!sameDisplays) FitTabs();
+            FitTabs();   // a longer status line wraps; nothing changes if the size is the same
         }
 
         // TabControl can't auto-size, so size it to the larger of the two pages
         void FitTabs()
         {
             var tabsHandle = _tabs.Handle;   // DisplayRectangle needs a real window
+            // Each display's status line wraps at the width of its drop-downs, so a longer one ("changed outside
+            // this app; …") adds a line instead of widening (or clipping) the window
+            foreach (var r in _rows.Values)
+            {
+                r.Info.MaximumSize = Size.Empty;
+                int w = r.Battery.Right - r.Info.Left;
+                if (w > 0) r.Info.MaximumSize = new Size(Math.Max(w, (int)(300 * Scale100())), 0);
+            }
             var sp = _settingsBody.GetPreferredSize(Size.Empty);
             int wrap = Math.Max(sp.Width - _settingsBody.Padding.Horizontal - 8, (int)(320 * Scale100()));
             foreach (var l in _wrapLabels) l.MaximumSize = new Size(wrap, 0);
@@ -398,7 +410,8 @@ namespace PowerHz
                 content.Height = maxContent;
                 content.Width += SystemInformation.VerticalScrollBarWidth;
             }
-            _tabs.Size = new Size(content.Width + chrome.Width, content.Height + chrome.Height);
+            var size = new Size(content.Width + chrome.Width, content.Height + chrome.Height);
+            if (_tabs.Size != size) _tabs.Size = size;
         }
 
         float Scale100() => DeviceDpi / 96f * _sim;
@@ -437,7 +450,35 @@ namespace PowerHz
                 ? productName.Replace("Windows 10", "Windows 11") : productName;
         }
 
-        static string Setting(DisplaySettings ds, bool ac) => ds.Dynamic(ac) ? $"Dynamic (else {ds.Hz(ac)} Hz)" : $"{ds.Hz(ac)} Hz";
+        static string Setting(DisplaySettings ds, bool ac) =>
+            ds.Dynamic(ac) ? $"Dynamic ({(ds.DynamicHz(ac) > 0 ? ds.DynamicHz(ac) + " Hz" : "highest")}, else {ds.Hz(ac)} Hz)" : $"{ds.Hz(ac)} Hz";
+
+        /// <summary>
+        /// Graphics adapters with their driver version and date, from WMI (Win32_VideoController): drivers
+        /// decide what Dynamic refresh rate can do. Waits at most 3 seconds; WMI can be slow to start.
+        /// </summary>
+        internal static List<string> GraphicsInfo()
+        {
+            var lines = new List<string>();
+            var task = System.Threading.Tasks.Task.Run(() =>
+            {
+                using (var q = new System.Management.ManagementObjectSearcher("SELECT Name, DriverVersion, DriverDate FROM Win32_VideoController"))
+                using (var results = q.Get())
+                    foreach (System.Management.ManagementObject o in results)
+                        using (o)
+                        {
+                            string date = o["DriverDate"] as string;   // e.g. 20261105000000.000000-000
+                            if (date != null && date.Length >= 8) date = $"{date.Substring(0, 4)}-{date.Substring(4, 2)}-{date.Substring(6, 2)}";
+                            lines.Add($"Graphics: {o["Name"]}, driver {o["DriverVersion"]}" + (date != null ? $" ({date})" : ""));
+                        }
+            });
+            try
+            {
+                if (!task.Wait(3000)) return new List<string> { "Graphics: (Windows didn't answer in time)" };
+            }
+            catch { return new List<string> { "Graphics: (not available)" }; }
+            return lines.Count > 0 ? lines : new List<string> { "Graphics: (none reported)" };
+        }
 
         internal static string DiagnosticText(IAppHost host)
         {
@@ -455,6 +496,7 @@ namespace PowerHz
             var ps = SystemInformation.PowerStatus;
             sb.AppendLine($"Power: {ps.PowerLineStatus}, battery {ps.BatteryChargeStatus}");
             sb.AppendLine($"Auto-switch: {(host.Settings.Enabled ? "on" : "off")}");
+            foreach (var line in GraphicsInfo()) sb.AppendLine(line);
             foreach (var d in host.Displays())
             {
                 var ds = host.Settings.Get(d.Key);
@@ -467,7 +509,7 @@ namespace PowerHz
                               $"physical {d.PhysicalHz:0.##} Hz, virtual {d.VirtualHz:0.##} Hz, path flags 0x{d.PathFlags:X}");
                 sb.AppendLine(ds == null ? "  settings: none"
                     : $"  settings: {(ds.Managed ? "switched" : "not switched")}, plugged in {Setting(ds, true)}, battery {Setting(ds, false)}" +
-                      (ds.DrrRefused ? ", Dynamic refused by Windows" : ""));
+                      (ds.DrrKnown ? ", Dynamic known to work" : "") + (ds.DrrRefused ? ", Dynamic refused by Windows" : ""));
             }
             var log = NativeDisplay.DrrLog;
             if (log.Count > 0)

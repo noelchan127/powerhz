@@ -323,7 +323,7 @@ Check (Wait-Until { LogHas $n 'applied power change' } 20) 'unplug with Dynamic 
 Start-Sleep 2
 $drrLines = @(LogLinesSince $n | Where-Object { $_ -match 'DRR|applied|notify' })
 $drrLines | ForEach-Object { Note "  $_" }
-$supported = [bool](@(LogLinesSince $n) -match 'support check: Windows answered 0').Count
+$supported = [bool](@(LogLinesSince $n) -match 'support check.*Windows answered 0').Count
 $turnedOn = [bool](@(LogLinesSince $n) -match '→ on').Count
 Note "virtual monitor: Windows says Dynamic refresh rate is $(if ($supported) { 'supported' } else { 'not supported' }); turned on: $turnedOn; rate now $(VHz) Hz"
 if ($supported -and $turnedOn) {

@@ -18,9 +18,14 @@ namespace PowerHz
         public bool Managed;         // false = leave this display alone
         public int PluggedInHz;      // 0 = not chosen
         public int BatteryHz;        // 0 = not chosen yet (e.g. the driver hadn't reported its rates)
-        // Windows 11 Dynamic refresh rate for that power state, up to the display's highest rate.
-        // The Hz value is kept too: it's used if Dynamic isn't available (e.g. on another PC or Windows 10).
+        // Windows 11 Dynamic refresh rate for that power state, up to DynamicHz (0 = the highest rate; a
+        // monitor can offer several, e.g. Dynamic 120 Hz and Dynamic 240 Hz). The fixed Hz above is kept as
+        // the fallback, used when Dynamic isn't available (e.g. Windows refuses it, another PC, Windows 10).
         public bool PluggedInDynamic, BatteryDynamic;
+        public int PluggedInDynamicHz, BatteryDynamicHz;
+        // Windows has shown Dynamic works here (seen on, or a dry run passed at 120 Hz+). Remembered because
+        // Windows can't be asked while the panel runs below 120 Hz, e.g. at a fixed 60 Hz on battery.
+        public bool DrrKnown;
         // Windows accepted Dynamic refresh rate for this display but never turned it on: don't offer it
         // again, unless Windows is later seen with it on (e.g. turned on in Windows Settings)
         public bool DrrRefused;
@@ -28,6 +33,7 @@ namespace PowerHz
 
         public int Hz(bool ac) => ac ? PluggedInHz : BatteryHz;
         public bool Dynamic(bool ac) => ac ? PluggedInDynamic : BatteryDynamic;
+        public int DynamicHz(bool ac) => ac ? PluggedInDynamicHz : BatteryDynamicHz;
     }
 
     /// <summary>Settings stored per-user in HKCU\Software\PowerHz (moved from HKCU\Software\RefreshRateSwitcher, the app's old name).</summary>
@@ -91,6 +97,9 @@ namespace PowerHz
                                         BatteryHz = ReadInt(e, "BatteryHz", 0),
                                         PluggedInDynamic = ReadInt(e, "PluggedInDynamic", 0) != 0,
                                         BatteryDynamic = ReadInt(e, "BatteryDynamic", 0) != 0,
+                                        PluggedInDynamicHz = ReadInt(e, "PluggedInDynamicHz", 0),
+                                        BatteryDynamicHz = ReadInt(e, "BatteryDynamicHz", 0),
+                                        DrrKnown = ReadInt(e, "DrrKnown", 0) != 0,
                                         DrrRefused = ReadInt(e, "DrrRefused", 0) != 0,
                                     };
                                     // 1.2.0/1.2.1 didn't save the port, but put it in the ID of identical monitors
@@ -144,7 +153,15 @@ namespace PowerHz
         static void CopyTree(RegistryKey from, RegistryKey to)
         {
             foreach (var name in from.GetValueNames())
-                to.SetValue(name, from.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames), from.GetValueKind(name));
+            {
+                // A value .NET can't read back (e.g. REG_NONE, or hand-edited) is skipped, not the whole move
+                object v;
+                RegistryValueKind kind;
+                try { v = from.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames); kind = from.GetValueKind(name); }
+                catch { continue; }
+                if (v == null || kind == RegistryValueKind.Unknown || kind == RegistryValueKind.None) continue;
+                to.SetValue(name, v, kind);
+            }
             foreach (var sub in from.GetSubKeyNames())
                 using (var f = from.OpenSubKey(sub))
                 using (var t = to.CreateSubKey(sub))
@@ -195,6 +212,9 @@ namespace PowerHz
                             e.SetValue("BatteryHz", ds.BatteryHz, RegistryValueKind.DWord);
                             e.SetValue("PluggedInDynamic", ds.PluggedInDynamic ? 1 : 0, RegistryValueKind.DWord);
                             e.SetValue("BatteryDynamic", ds.BatteryDynamic ? 1 : 0, RegistryValueKind.DWord);
+                            e.SetValue("PluggedInDynamicHz", ds.PluggedInDynamicHz, RegistryValueKind.DWord);
+                            e.SetValue("BatteryDynamicHz", ds.BatteryDynamicHz, RegistryValueKind.DWord);
+                            e.SetValue("DrrKnown", ds.DrrKnown ? 1 : 0, RegistryValueKind.DWord);
                             e.SetValue("DrrRefused", ds.DrrRefused ? 1 : 0, RegistryValueKind.DWord);
                             e.SetValue("Port", ds.Port ?? "", RegistryValueKind.String);
                         }
