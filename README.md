@@ -63,17 +63,19 @@ PowerShell), and carries a signed record that GitHub Actions built it from this 
 
 ## Use
 The tray icon shows the current refresh rate: **blue** when plugged in, **amber** on battery, **grey** when auto-switch is off.
-Hover over it to see both settings.
+A short bar under the number means Dynamic refresh rate is on.
+Hover over it to see the current rate and both settings, for example
+"120 Hz · Plugged in / AC 120 Hz · Battery Dyn 120".
 
-| Plugged in | On battery | Tooltip |
-|:---:|:---:|:---:|
-| <img src="docs/screenshots/tray-icon-plugged-in.png" width="142" alt="Blue 120 Hz tray icon"> | <img src="docs/screenshots/tray-icon-battery.png" width="142" alt="Amber 60 Hz tray icon"> | <img src="docs/screenshots/tooltip.png" width="300" alt="Tooltip: 120 Hz, plugged in, auto 120 Hz AC / 60 Hz battery"> |
+| Plugged in | On battery |
+|:---:|:---:|
+| <img src="docs/screenshots/tray-icon-plugged-in.png" width="142" alt="Blue 120 Hz tray icon"> | <img src="docs/screenshots/tray-icon-battery.png" width="142" alt="Amber 120 Hz tray icon with a bar under the number: Dynamic on battery"> |
 
 Click the icon to show the quick menu:
 
 | Plugged in | On battery |
 |:---:|:---:|
-| <img src="docs/screenshots/tray-menu-plugged-in.png" width="400" alt="Tray menu when plugged in, with the Plugged in submenu open showing 120 Hz (current) and 60 Hz"> | <img src="docs/screenshots/tray-menu-battery.png" width="400" alt="Tray menu on battery, with the On battery submenu open showing 120 Hz and 60 Hz (current)"> |
+| <img src="docs/screenshots/tray-menu-plugged-in.png" width="400" alt="Tray menu when plugged in, with the Plugged in submenu open showing Dynamic (120 Hz), 120 Hz (current) and lower rates"> | <img src="docs/screenshots/tray-menu-battery.png" width="400" alt="Tray menu on battery, with the On battery submenu open showing Dynamic (120 Hz) (current), 120 Hz and lower rates"> |
 
 - **Settings…**: opens the settings window
 - **Auto-switch enabled**: master on/off toggle
@@ -114,16 +116,18 @@ links to the latest release, the source code, issues and the private security re
 to the internet, so it doesn't check for updates automatically: to update, download the latest installer and
 run it. **Copy system info** copies your display details to paste into a report.
 
+<p align="center"><img src="docs/screenshots/about.png" width="380" alt="About tab: version 1.3.0, copyright Noel Chan, licence, update, source code and problem-report links, and Copy system info"></p>
+
 When the power source changes it switches the rate about half a second later and, if notifications are on,
 tells you:
 
-<img src="docs/screenshots/notification-plugged-in.png" width="380" alt="Notification: Plugged in, refresh rate set to 120 Hz"> <img src="docs/screenshots/notification-battery.png" width="380" alt="Notification: On battery, refresh rate set to 60 Hz">
+<img src="docs/screenshots/notification-plugged-in.png" width="380" alt="Notification: Plugged in, refresh rate set to 120 Hz"> <img src="docs/screenshots/notification-battery.png" width="380" alt="Notification: On battery, refresh rate set to Dynamic (120 Hz)">
 
-It's lightweight and uses very few resources: about 5 MB of memory in the tray, and no CPU while idle,
+It's lightweight and uses very few resources: under 5 MB of memory in the tray, and no CPU while idle,
 because it sleeps until the power source or display setup changes. Reacting to a change takes the app
 around 10 ms. The settings window is only created when you open it and is freed again when you close it.
 
-<img src="docs/screenshots/task-manager.png" width="600" alt="Task Manager showing the app as a background process using 0% CPU">
+<img src="docs/screenshots/task-manager.png" width="600" alt="Task Manager showing PowerHz as a background process using 0% CPU and 0.5 MB of memory">
 
 ## Uninstall
 Settings → Apps → Installed apps → PowerHz → Uninstall.
