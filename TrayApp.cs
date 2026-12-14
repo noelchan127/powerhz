@@ -145,7 +145,9 @@ namespace PowerHz
             {
                 // Windows' dry-run answer, asked once per display and resolution (again after waking, or when
                 // the settings window opens if the answer wasn't yes)
-                // An "unknown" (asked below 120 Hz) is asked again once the panel runs at 120 Hz or more
+                // Not asked while locked: Windows only answers "access denied" then
+                if (_locked) return _drr.TryGetValue(k, out bool? known) ? known : null;
+                // An "unknown" (asked below 120 Hz, or denied) is asked again once the panel runs at 120 Hz or more
                 if (!_drr.TryGetValue(k, out bool? a) || (a == null && d.PhysicalHz >= NativeDisplay.DrrMinHz - 0.5))
                     _drr[k] = a = NativeDisplay.CheckDrrSupport(d.DeviceName, rates.Max(), RateTarget.BaseHz(rates));
                 return a;

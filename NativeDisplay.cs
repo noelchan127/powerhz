@@ -482,6 +482,12 @@ namespace PowerHz
                     if (r == 0) break;
                 }
                 bool ok = answers.Contains(0);
+                // "Access denied" (lock screen, a UAC prompt) is no answer: unknown, asked again later
+                if (!ok && answers.Contains(ERROR_ACCESS_DENIED))
+                {
+                    Log($"{Short(deviceName)} support check at {physical:0.##} Hz: Windows answered {string.Join("/", answers)} (access denied, unknown)");
+                    return null;
+                }
                 Log($"{Short(deviceName)} support check at {physical:0.##} Hz: Windows answered {string.Join("/", answers)} ({(ok ? "supported" : "not supported")})");
                 return ok;
             }
