@@ -340,7 +340,7 @@ namespace PowerHz
                                  : target.Hz > 0 && !target.IsMet(d)
                                      ? $"changed outside this app; {target.Text} at the next plug-in or unplug"
                                  : "using the " + (ac ? "plugged-in" : "battery") + " rate";
-                    string now = d.DrrOn ? $"Dynamic (up to {Math.Round(d.PhysicalHz > 0 ? d.PhysicalHz : d.CurrentHz)} Hz)" : $"{d.CurrentHz} Hz";
+                    string now = d.DrrOn ? $"Dynamic (up to {d.ShownHz} Hz)" : $"{d.CurrentHz} Hz";
                     row.Info.Text = $"Now {now} at {d.Width} × {d.Height} · {state}";
                 }
             }

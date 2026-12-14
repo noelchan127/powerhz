@@ -302,7 +302,10 @@ $typical = $ownSorted[[int]($own.Count / 2)]; $slowest = $ownSorted[-1]
 $drvMax = ($drv | Measure-Object -Maximum).Maximum; $ntfMax = ($ntf | Measure-Object -Maximum).Maximum
 Note "re-applies after events: $($own.Count); the app's own work: typical $typical ms, slowest $slowest ms; Windows switching the mode: up to $drvMax ms; Windows showing a notification: up to $ntfMax ms"
 Check ($own.Count -gt 20) 're-apply timings recorded'
-Check ($typical -lt 20) "a typical re-apply takes the app under 20 ms ($typical ms)"
+# GitHub's runners vary a lot: the same code measured 16–49 ms typical on different days (Dec 2026), so this
+# catches big slow-downs (a stuck call, an accidental loop), not small ones. Compare the noted figures over time.
+Check ($typical -lt 80) "a typical re-apply takes the app under 80 ms ($typical ms)"
+Check ($slowest -lt 400) "the slowest re-apply takes the app under 400 ms ($slowest ms)"
 Check ($slowest -lt 500) "no re-apply takes the app half a second or more ($slowest ms)"
 
 # ------------------------------------------------------------------ Dynamic refresh rate

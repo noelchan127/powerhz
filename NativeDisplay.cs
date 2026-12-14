@@ -34,6 +34,9 @@ namespace PowerHz
 
         public string ShortDeviceName => (DeviceName ?? "").Replace(@"\\.\", "");
 
+        /// <summary>The rate to show: with Dynamic on, Windows reports the lower desktop rate as current, so the panel's rate.</summary>
+        public int ShownHz => DrrOn && PhysicalHz > 0 ? (int)Math.Round(PhysicalHz) : CurrentHz;
+
         /// <summary>True for an external monitor that reports EDID IDs (its settings are matched by model, then port).</summary>
         public bool IsEdidExternal => !IsInternal && EdidValid;
 
@@ -280,6 +283,14 @@ namespace PowerHz
             public DISPLAYCONFIG_MODE_INFO[] Modes;
             public bool VirtualAware;   // asked with the Windows 11 flags: mode indexes are split in two halves
 
+            /// <summary>A copy to change for one request (paths and modes are structs, so the arrays copy them).</summary>
+            public Config Clone() => new Config
+            {
+                Paths = (DISPLAYCONFIG_PATH_INFO[])Paths.Clone(),
+                Modes = (DISPLAYCONFIG_MODE_INFO[])Modes.Clone(),
+                VirtualAware = VirtualAware
+            };
+
             /// <summary>Index of a path's target mode (its physical signal), or -1.</summary>
             public int TargetModeIndex(int path)
             {
@@ -446,14 +457,12 @@ namespace PowerHz
                 var idx0 = PathsFor(c0, deviceName);
                 if (idx0.Count == 0) return false;
                 if (idx0.Any(i => (c0.Paths[i].flags & DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE) != 0)) return true;
+                // Dry runs change nothing, so each one starts from a copy of the same snapshot
                 var answers = new List<int>();
                 foreach (var req in EnableRequests(c0, idx0, baseHz, allowChanges: false))
                 {
-                    var c = Query(true);
-                    if (c == null || !c.VirtualAware) return false;
-                    var idx = PathsFor(c, deviceName);
-                    if (idx.Count == 0) return false;
-                    int r = Set(c, SDC_VALIDATE | req(c, idx));
+                    var c = c0.Clone();
+                    int r = Set(c, SDC_VALIDATE | req(c, idx0));
                     answers.Add(r);
                     if (r == 0) break;
                 }
@@ -501,15 +510,11 @@ namespace PowerHz
                 var requests = EnableRequests(c0, i0, baseHz, allowChanges: true);
                 for (int n = 0; n < requests.Count; n++)
                 {
-                    var c = Query(true);
-                    if (c == null || !c.VirtualAware) return "Windows didn't report Dynamic refresh rate for this display.";
-                    var idx = PathsFor(c, deviceName);
-                    if (idx.Count == 0) return "Display not found.";
-                    if (Boosted(c, idx)) return null;
-
-                    uint extra = requests[n](c, idx);
+                    // A refused dry run changes nothing, so the snapshot is read again only after an apply
+                    var c = c0.Clone();
+                    uint extra = requests[n](c, i0);
                     int v = Set(c, SDC_VALIDATE | extra);
-                    if (v != 0) { codes.Add($"check {v}"); continue; }   // dry run refused: nothing changed, try the next way
+                    if (v != 0) { codes.Add($"check {v}"); continue; }   // try the next way
                     int r = Set(c, SDC_APPLY | SDC_SAVE_TO_DATABASE | extra);
                     var after = Query(true);
                     var idx2 = after == null ? new List<int>() : PathsFor(after, deviceName);
@@ -517,6 +522,9 @@ namespace PowerHz
                     Log($"{Short(deviceName)} try {n + 1}: apply {r}, now {(after == null ? "?" : Describe(after, idx2))} → {(ok ? "on" : "not on")}");
                     if (ok) return null;
                     codes.Add($"apply {r}");
+                    if (after == null || !after.VirtualAware) return "Windows didn't report Dynamic refresh rate for this display.";
+                    if (idx2.Count == 0) return "Display not found.";
+                    c0 = after; i0 = idx2;
                 }
                 Log($"{Short(deviceName)} turning on: {string.Join(", ", codes)}");
                 ignored = codes.Count > 0 && codes.Any(x => x == "apply 0") && codes.All(x => x == "apply 0" || x.StartsWith("check "));
@@ -527,11 +535,12 @@ namespace PowerHz
         }
 
         /// <summary>
-        /// Turns off Dynamic refresh rate if it's on, then sets the fixed rate. Returns null on success.
+        /// Turns off Dynamic refresh rate if it's on (drrOn: as last read; false skips the extra
+        /// display-configuration request), then sets the fixed rate. Returns null on success.
         /// </summary>
-        public static string SetFixedRate(string deviceName, int hz)
+        public static string SetFixedRate(string deviceName, int hz, bool drrOn = true)
         {
-            if (DrrApiAvailable)
+            if (drrOn && DrrApiAvailable)
             {
                 string err = DisableDrr(deviceName);
                 if (err != null) return err;

@@ -198,7 +198,8 @@ namespace PowerHz
         {
             if (_form == null || _form.IsDisposed)
             {
-                _drr.Clear();   // ask again: e.g. Dynamic refresh rate was turned on in Windows since
+                // Ask again where the answer was no (e.g. a refused or failed try); a yes stays
+                foreach (var k in _drr.Where(p => !p.Value).Select(p => p.Key).ToList()) _drr.Remove(k);
                 _form = new SettingsForm(this, about);
                 _form.FormClosed += (s, e) =>
                 {
@@ -341,7 +342,7 @@ namespace PowerHz
                     {
                         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                         err = target.Dynamic ? NativeDisplay.EnableDrr(d.DeviceName, target.Hz, RateTarget.BaseHz(rates), out ignored)
-                                             : NativeDisplay.SetFixedRate(d.DeviceName, target.Hz);
+                                             : NativeDisplay.SetFixedRate(d.DeviceName, target.Hz, d.DrrOn);
                         driverTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                         _displayCache.InvalidateDisplays();   // the icon and window should show the new rate
                     }
@@ -422,7 +423,7 @@ namespace PowerHz
             List<DisplayInfo> displays;
             try { displays = Displays(); } catch { displays = new List<DisplayInfo>(); }
             var main = NativeDisplay.MainDisplay(displays);
-            int hz = main?.CurrentHz ?? 0;
+            int hz = main == null ? 0 : main.ShownHz;
             bool ac = OnAC;
 
             Color bg = !_settings.Enabled ? Color.FromArgb(110, 110, 110)
@@ -447,7 +448,7 @@ namespace PowerHz
                 second = ds == null || !ds.Managed ? "Display not switched"
                        : $"Auto: {Short(ds, true, main)} AC / {Short(ds, false, main)} battery";
             }
-            string now = main != null && main.DrrOn ? $"Dynamic {hz} Hz" : $"{hz} Hz";
+            string now = main != null && main.DrrOn ? $"Dynamic up to {hz} Hz" : $"{hz} Hz";
             string tip = $"{now} · {AppInfo.StateName(ac)}\n{second}";
             _tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;   // .NET Framework limit
         }
