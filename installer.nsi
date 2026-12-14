@@ -1,8 +1,11 @@
-; Refresh Rate Switcher – per-user installer (no admin rights needed)
+; PowerHz (formerly Refresh Rate Switcher) – per-user installer (no admin rights needed)
 ; Build: makensis installer.nsi   (expects the built app in bin\Release\net48, or set /DBINDIR=path)
 ;
-; Silent install:   RefreshRateSwitcher-Setup-x.y.z.exe /S              (starts with Windows)
-;                   RefreshRateSwitcher-Setup-x.y.z.exe /S /NOSTARTUP   (doesn't)
+; Silent install:   PowerHz-Setup-x.y.z.exe /S              (starts with Windows)
+;                   PowerHz-Setup-x.y.z.exe /S /NOSTARTUP   (doesn't)
+;
+; Installing over Refresh Rate Switcher (this app's name up to 1.2.4) replaces it: the old copy is
+; closed and removed, its startup choice is kept, and the app moves its settings on first start.
 
 Unicode true
 !include "MUI2.nsh"
@@ -10,14 +13,19 @@ Unicode true
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 
-!define APPNAME   "Refresh Rate Switcher"
-!define APPID     "RefreshRateSwitcher"
-!define EXENAME   "RefreshRateSwitcher.exe"
-!define VERSION   "1.2.4"
+!define APPNAME   "PowerHz"
+!define APPID     "PowerHz"
+!define EXENAME   "PowerHz.exe"
+!define VERSION   "1.3.0"
 !define PUBLISHER "Noel Chan"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}"
 !define RUNKEY    "Software\Microsoft\Windows\CurrentVersion\Run"
 !define APPROVEDKEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"   ; Windows' Startup apps on/off switch
+; The same app under its old name (up to 1.2.4)
+!define OLDNAME    "Refresh Rate Switcher"
+!define OLDID      "RefreshRateSwitcher"
+!define OLDEXE     "RefreshRateSwitcher.exe"
+!define OLDUNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLDID}"
 !ifndef BINDIR
   !define BINDIR "bin\Release\net48"
 !endif
@@ -25,9 +33,15 @@ Unicode true
 Var StartWithWindows   ; 1 = add the startup entry
 Var OptionsCheckbox
 Var OldDir             ; where an earlier version was installed
+Var LegacyDir          ; where Refresh Rate Switcher (the old name) is installed, if it is
+Var StopEvent          ; StopApp: exit signal, single-instance mutex and exe of the copy to close
+Var StopMutex
+Var StopName           ; the app's name in the "still running" message
+Var LegacyRun          ; Refresh Rate Switcher's startup entry (also found for a copy that was never installed)
+Var StopExe
 
 Name "${APPNAME}"
-OutFile "out\RefreshRateSwitcher-Setup-${VERSION}.exe"
+OutFile "out\PowerHz-Setup-${VERSION}.exe"
 InstallDir "$LOCALAPPDATA\Programs\${APPNAME}"
 InstallDirRegKey HKCU "${UNINSTKEY}" "InstallLocation"
 RequestExecutionLevel user
@@ -59,29 +73,47 @@ Page custom OptionsPage OptionsPageLeave
 
 !insertmacro MUI_LANGUAGE "English"
 
+; Sets $StartWithWindows to 0 if the startup entry NAME is missing, or turned off in Task Manager →
+; Startup apps (stored as 12 bytes; an odd first byte means off)
+!macro ReadStartupChoice NAME
+  ReadRegStr $1 HKCU "${RUNKEY}" "${NAME}"
+  ${If} $1 == ""
+    StrCpy $StartWithWindows 0
+  ${Else}
+    System::Alloc 16
+    Pop $2
+    System::Call 'advapi32::RegGetValueW(p 0x80000001, w "${APPROVEDKEY}", w "${NAME}", i 0x08, p 0, p r2, *i 16) i .r3'   ; HKCU, binary only
+    ${If} $3 = 0
+      System::Call '*$2(&i1 .r4)'
+      IntOp $4 $4 & 1
+      ${If} $4 = 1
+        StrCpy $StartWithWindows 0
+      ${EndIf}
+    ${EndIf}
+    System::Free $2
+  ${EndIf}
+!macroend
+
 Function .onInit
   ; Default: start with Windows. When upgrading, keep whatever the user chose before.
   StrCpy $StartWithWindows 1
   ReadRegStr $0 HKCU "${UNINSTKEY}" "InstallLocation"
   StrCpy $OldDir $0
-  ${If} $0 != ""
-    ReadRegStr $1 HKCU "${RUNKEY}" "${APPID}"
-    ${If} $1 == ""
-      StrCpy $StartWithWindows 0
-    ${Else}
-      ; Turned off in Task Manager → Startup apps (stored as 12 bytes; an odd first byte means off)
-      System::Alloc 16
-      Pop $2
-      System::Call 'advapi32::RegGetValueW(p 0x80000001, w "${APPROVEDKEY}", w "${APPID}", i 0x08, p 0, p r2, *i 16) i .r3'   ; HKCU, binary only
-      ${If} $3 = 0
-        System::Call '*$2(&i1 .r4)'
-        IntOp $4 $4 & 1
-        ${If} $4 = 1
-          StrCpy $StartWithWindows 0
-        ${EndIf}
-      ${EndIf}
-      System::Free $2
-    ${EndIf}
+
+  ; Refresh Rate Switcher (the old name): found by its Installed-apps entry, or in its default folder
+  ReadRegStr $LegacyDir HKCU "${OLDUNINSTKEY}" "InstallLocation"
+  ${If} $LegacyDir == ""
+  ${AndIf} ${FileExists} "$LOCALAPPDATA\Programs\${OLDNAME}\${OLDEXE}"
+    StrCpy $LegacyDir "$LOCALAPPDATA\Programs\${OLDNAME}"
+  ${EndIf}
+
+  ReadRegStr $LegacyRun HKCU "${RUNKEY}" "${OLDID}"
+
+  ${If} $OldDir != ""
+    !insertmacro ReadStartupChoice "${APPID}"
+  ${ElseIf} $LegacyDir != ""
+  ${OrIf} $LegacyRun != ""
+    !insertmacro ReadStartupChoice "${OLDID}"   ; keep the choice made for the old version
   ${EndIf}
   ; Command-line overrides (mainly for silent installs)
   ${GetParameters} $R0
@@ -129,15 +161,17 @@ FunctionEnd
 ;  2. If the installed exe is still in use (1.2.1 or older, or the app is stuck): stop only the process
 ;     running from that exact path.
 ;  3. Still in use: ask the user to close it (Retry / Cancel), or fail a silent install with exit code 2.
-!define EXITEVENT "Local\RefreshRateSwitcher_Exit"                 ; must match TrayApp.ExitEventName
-!define APPMUTEX  "Local\RefreshRateSwitcher_SingleInstance"       ; must match Program.cs
+!define EXITEVENT "Local\PowerHz_Exit"                 ; must match TrayApp.ExitEventName
+!define APPMUTEX  "Local\PowerHz_SingleInstance"       ; must match AppInfo.MutexName
+!define OLDEXITEVENT "Local\RefreshRateSwitcher_Exit"            ; the same, under the old name
+!define OLDAPPMUTEX  "Local\RefreshRateSwitcher_SingleInstance"
 
-; $R9 = 1 if "$INSTDIR\${EXENAME}" exists and can't be opened for writing (i.e. it's running)
+; $R9 = 1 if $StopExe exists and can't be opened for writing (i.e. it's running)
 !macro ExeInUse
   StrCpy $R9 0
-  ${If} ${FileExists} "$INSTDIR\${EXENAME}"
+  ${If} ${FileExists} $StopExe
     ClearErrors
-    FileOpen $R8 "$INSTDIR\${EXENAME}" a
+    FileOpen $R8 $StopExe a
     ${If} ${Errors}
       StrCpy $R9 1
     ${Else}
@@ -164,7 +198,7 @@ FunctionEnd
 !macro WaitAppExited
   StrCpy $R7 0
   ${Do}
-    System::Call 'kernel32::OpenMutexW(i 0x00100000, i 0, t "${APPMUTEX}") p .R6'   ; SYNCHRONIZE
+    System::Call 'kernel32::OpenMutexW(i 0x00100000, i 0, t "$StopMutex") p .R6'   ; SYNCHRONIZE
     ${If} $R6 P= 0
       ${Break}
     ${EndIf}
@@ -177,9 +211,10 @@ FunctionEnd
   ${Loop}
 !macroend
 
+; Closes the copy described by $StopEvent, $StopMutex and $StopExe (set by StopApp / StopLegacyApp)
 !macro StopAppFunction UN
-Function ${UN}StopApp
-  System::Call 'kernel32::OpenEventW(i 0x0002, i 0, t "${EXITEVENT}") p .R6'   ; EVENT_MODIFY_STATE
+Function ${UN}StopCopy
+  System::Call 'kernel32::OpenEventW(i 0x0002, i 0, t "$StopEvent") p .R6'   ; EVENT_MODIFY_STATE
   ${If} $R6 P<> 0
     System::Call 'kernel32::SetEvent(p R6)'
     System::Call 'kernel32::CloseHandle(p R6)'
@@ -189,13 +224,13 @@ Function ${UN}StopApp
   !insertmacro WaitExeFree
   ${If} $R9 == 1
     ; The path goes through an environment variable so no quoting can break the command
-    System::Call 'kernel32::SetEnvironmentVariableW(t "RRS_INSTALLED_EXE", t "$INSTDIR\${EXENAME}")'
+    System::Call 'kernel32::SetEnvironmentVariableW(t "POWERHZ_STOP_EXE", t "$StopExe")'
     StrCpy $R5 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"   ; 64-bit PowerShell from this 32-bit setup
     ${IfNot} ${FileExists} $R5
       StrCpy $R5 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
     ${EndIf}
     ; Only needed for 1.2.1 and older. A process of the same user needs no -Force, and an inline command needs no execution-policy change
-    nsExec::Exec `"$R5" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -eq $$env:RRS_INSTALLED_EXE } | ForEach-Object { Stop-Process -Id $$_.ProcessId }"`
+    nsExec::Exec `"$R5" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -eq $$env:POWERHZ_STOP_EXE } | ForEach-Object { Stop-Process -Id $$_.ProcessId }"`
     Pop $R4
     !insertmacro WaitExeFree
   ${EndIf}
@@ -203,20 +238,85 @@ Function ${UN}StopApp
   ${DoWhile} $R9 == 1
     ${If} ${Silent}
       SetErrorLevel 2
-      DetailPrint "${APPNAME} is still running and couldn't be closed."
+      DetailPrint "$StopName is still running and couldn't be closed."
       Abort
     ${EndIf}
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${APPNAME} is still running.$\r$\n$\r$\nClose it from its tray icon (right-click, then Exit), then click Retry." IDRETRY +2
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$StopName is still running.$\r$\n$\r$\nClose it from its tray icon (right-click, then Exit), then click Retry." IDRETRY +2
       Abort
     !insertmacro WaitExeFree
   ${Loop}
+FunctionEnd
+
+Function ${UN}StopApp
+  StrCpy $StopName "${APPNAME}"
+  StrCpy $StopEvent "${EXITEVENT}"
+  StrCpy $StopMutex "${APPMUTEX}"
+  ; Usually the copy that runs is in the install folder. When upgrading into another folder, the old
+  ; folder's copy is checked too (a copy in either one is closed).
+  StrCpy $StopExe "$INSTDIR\${EXENAME}"
+  Call ${UN}StopCopy
+  ${If} $OldDir != ""
+  ${AndIf} $OldDir != $INSTDIR
+    StrCpy $StopExe "$OldDir\${EXENAME}"
+    Call ${UN}StopCopy
+  ${EndIf}
 FunctionEnd
 !macroend
 !insertmacro StopAppFunction ""
 !insertmacro StopAppFunction "un."
 
+; Refresh Rate Switcher (the old name) in $LegacyDir: close it and remove it. Its settings are left
+; in place: PowerHz moves them to its own key the first time it starts.
+Function RemoveLegacyApp
+  StrCpy $StopName "${OLDNAME}"
+  StrCpy $StopEvent "${OLDEXITEVENT}"
+  StrCpy $StopMutex "${OLDAPPMUTEX}"
+  ${If} $LegacyDir == ""
+    ; Not installed, but a copy run from elsewhere may start with Windows: close it and remove that
+    ; entry, so the two apps don't both switch rates. Its files aren't ours to delete.
+    ${If} $LegacyRun == ""
+      Return
+    ${EndIf}
+    StrCpy $StopExe ""
+    StrCpy $R0 $LegacyRun 1
+    ${If} $R0 == '"'                     ; "C:\path\RefreshRateSwitcher.exe" --background
+      StrCpy $R1 1
+      ${Do}
+        StrCpy $R0 $LegacyRun 1 $R1
+        ${If} $R0 == '"'
+        ${OrIf} $R0 == ""
+          ${ExitDo}
+        ${EndIf}
+        IntOp $R1 $R1 + 1
+      ${Loop}
+      IntOp $R1 $R1 - 1
+      StrCpy $StopExe $LegacyRun $R1 1
+    ${EndIf}
+    Call StopCopy
+    DeleteRegValue HKCU "${RUNKEY}" "${OLDID}"
+    DeleteRegValue HKCU "${APPROVEDKEY}" "${OLDID}"
+    DetailPrint "Removed the startup entry of ${OLDNAME} (now called ${APPNAME})."
+    Return
+  ${EndIf}
+  StrCpy $StopExe "$LegacyDir\${OLDEXE}"
+  Call StopCopy
+
+  Delete "$LegacyDir\${OLDEXE}"
+  Delete "$LegacyDir\${OLDEXE}.config"
+  Delete "$LegacyDir\app.ico"
+  Delete "$LegacyDir\LICENSE.txt"
+  Delete "$LegacyDir\Uninstall.exe"
+  RMDir  "$LegacyDir"   ; only if nothing else is in it
+  Delete "$SMPROGRAMS\${OLDNAME}.lnk"
+  DeleteRegValue HKCU "${RUNKEY}" "${OLDID}"
+  DeleteRegValue HKCU "${APPROVEDKEY}" "${OLDID}"
+  DeleteRegKey   HKCU "${OLDUNINSTKEY}"
+  DetailPrint "Replaced ${OLDNAME} (now called ${APPNAME})."
+FunctionEnd
+
 Section "Install"
   Call StopApp
+  Call RemoveLegacyApp
 
   SetOutPath "$INSTDIR"
   File "${BINDIR}\${EXENAME}"
@@ -281,5 +381,6 @@ Section "Uninstall"
   DeleteRegValue HKCU "${RUNKEY}" "${APPID}"
   DeleteRegValue HKCU "${APPROVEDKEY}" "${APPID}"
   DeleteRegKey   HKCU "Software\${APPID}"
+  DeleteRegKey   HKCU "Software\${OLDID}"   ; settings under the old name, if they were never moved
   DeleteRegKey   HKCU "${UNINSTKEY}"
 SectionEnd

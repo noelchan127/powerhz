@@ -1,4 +1,4 @@
-// Refresh Rate Switcher
+// PowerHz
 // Copyright (C) 2026 Noel Chan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace RefreshRateSwitcher
+namespace PowerHz
 {
     internal static class Program
     {
@@ -38,7 +38,7 @@ namespace RefreshRateSwitcher
             int tp = Array.FindIndex(args, x => x.Equals("--test-power", StringComparison.OrdinalIgnoreCase));
             string testPower = tp >= 0 && tp + 1 < args.Length ? args[tp + 1] : null;
 
-            using (var mutex = new Mutex(true, @"Local\RefreshRateSwitcher_SingleInstance", out bool isNew))
+            using (var mutex = new Mutex(true, AppInfo.MutexName, out bool isNew))
             {
                 if (!isNew)
                 {
@@ -51,7 +51,7 @@ namespace RefreshRateSwitcher
                     }
                     catch
                     {
-                        MessageBox.Show("Refresh Rate Switcher is already running.\nLook for its icon in the system tray.",
+                        MessageBox.Show(AppInfo.Name + " is already running.\nLook for its icon in the system tray.",
                             AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                     return 0;
@@ -60,7 +60,7 @@ namespace RefreshRateSwitcher
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 // An unexpected error shouldn't take the app down or pop up a .NET error box:
-                // note it in %TEMP%\RefreshRateSwitcher-errors.log and carry on
+                // note it in %TEMP%\PowerHz-errors.log and carry on
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
                 Application.ThreadException += (s, e) => LogError(e.Exception);
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => LogError(e.ExceptionObject as Exception);
@@ -71,7 +71,7 @@ namespace RefreshRateSwitcher
                 {
                     // Starting up failed (outside the message loop, so nothing else would catch it)
                     LogError(ex);
-                    MessageBox.Show("Refresh Rate Switcher couldn't start:\n" + ex.Message +
+                    MessageBox.Show(AppInfo.Name + " couldn't start:\n" + ex.Message +
                                     "\n\nDetails were saved to " + ErrorLogPath, AppInfo.Name,
                                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return 1;
@@ -81,7 +81,7 @@ namespace RefreshRateSwitcher
             return 0;
         }
 
-        internal static string ErrorLogPath => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "RefreshRateSwitcher-errors.log");
+        internal static string ErrorLogPath => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "PowerHz-errors.log");
 
         internal static void LogError(Exception ex)
         {

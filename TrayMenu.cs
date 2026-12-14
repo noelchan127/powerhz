@@ -1,4 +1,4 @@
-// Refresh Rate Switcher
+// PowerHz
 // Copyright (C) 2026 Noel Chan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -8,7 +8,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace RefreshRateSwitcher
+namespace PowerHz
 {
     /// <summary>Builds the tray icon's right-click menu. Rebuilt each time it opens, so it's always current.</summary>
     internal static class TrayMenu
@@ -28,7 +28,7 @@ namespace RefreshRateSwitcher
             var main = NativeDisplay.MainDisplay(displays);
 
             string headerText = displays.Count <= 1
-                ? $"{AppInfo.StateName(ac)} · now {(main != null ? main.CurrentHz : 0)} Hz"
+                ? $"{AppInfo.StateName(ac)} · now {Now(main)}"
                 : $"{AppInfo.StateName(ac)} · {displays.Count} displays";
             menu.Items.Add(new ToolStripMenuItem(headerText) { Enabled = false });
             menu.Items.Add(new ToolStripSeparator());
@@ -63,7 +63,7 @@ namespace RefreshRateSwitcher
                 {
                     var ds = s.Get(d.Key);
                     bool managed = ds != null && ds.Managed;
-                    var sub = new ToolStripMenuItem($"{d.Name} · {d.CurrentHz} Hz" + (managed ? "" : "  (not switched)"));
+                    var sub = new ToolStripMenuItem($"{d.Name} · {Now(d)}" + (managed ? "" : "  (not switched)"));
                     var manage = new ToolStripMenuItem("Switch this display") { Checked = managed };
                     string key = d.Key;
                     manage.Click += (o, e) => host.SetManaged(key, !managed);
@@ -99,23 +99,35 @@ namespace RefreshRateSwitcher
             menu.Items.Add(exit);
         }
 
+        static string Now(DisplayInfo d) => d == null ? "0 Hz" : d.DrrOn ? $"Dynamic {d.ShownHz} Hz" : $"{d.CurrentHz} Hz";
+
         static ToolStripMenuItem RateMenu(string title, bool forAC, DisplayInfo d, DisplaySettings ds,
                                           List<int> rates, bool onAC, IAppHost host, Font bold)
         {
-            int chosen = ds == null ? 0 : (forAC ? ds.PluggedInHz : ds.BatteryHz);
-            int effective = NativeDisplay.Nearest(rates, chosen);
-            var m = new ToolStripMenuItem($"{title}: {(chosen > 0 ? effective + " Hz" : "not set")}");
+            bool drr = rates.Count > 0 && host.DrrSupported(d);
+            var target = RateTarget.For(ds, forAC, rates, drr);
+            var m = new ToolStripMenuItem($"{title}: {(target.Hz > 0 ? target.Text : "not set")}");
             if (forAC == onAC) m.Font = bold;   // highlight the active power state
 
             if (rates.Count == 0)
                 m.DropDownItems.Add(new ToolStripMenuItem("No rates reported by driver") { Enabled = false });
 
             string key = d.Key;
+            if (drr)   // one "Dynamic (n Hz)" per top rate of 120 Hz or more, like Windows Settings
+                foreach (int top in RateTarget.DynamicTops(rates, ds))
+                {
+                    int value = top;
+                    bool current = d.DrrOn && new RateTarget(top, true).IsMet(d);
+                    var dyn = new ToolStripMenuItem($"Dynamic ({top} Hz)" + (current ? "   (current)" : ""))
+                    { Checked = target.Hz > 0 && target.Dynamic && target.Hz == top };
+                    dyn.Click += (o, e) => host.SetRate(key, forAC, value, dynamic: true);
+                    m.DropDownItems.Add(dyn);
+                }
             foreach (int hz in rates.OrderByDescending(r => r))
             {
                 int value = hz;
-                var it = new ToolStripMenuItem($"{hz} Hz" + (hz == d.CurrentHz ? "   (current)" : ""))
-                { Checked = chosen > 0 && hz == effective };
+                var it = new ToolStripMenuItem($"{hz} Hz" + (!d.DrrOn && hz == d.CurrentHz ? "   (current)" : ""))
+                { Checked = target.Hz > 0 && !target.Dynamic && hz == target.Hz };
                 it.Click += (o, e) => host.SetRate(key, forAC, value);
                 m.DropDownItems.Add(it);
             }

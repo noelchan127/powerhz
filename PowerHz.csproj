@@ -6,22 +6,23 @@
     <TargetFramework>net48</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
-    <AssemblyName>RefreshRateSwitcher</AssemblyName>
-    <RootNamespace>RefreshRateSwitcher</RootNamespace>
+    <AssemblyName>PowerHz</AssemblyName>
+    <RootNamespace>PowerHz</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.2.4</Version>
-    <Product>Refresh Rate Switcher</Product>
+    <Version>1.3.0</Version>
+    <Product>PowerHz</Product>
     <Company>Noel Chan</Company>
     <Authors>Noel Chan</Authors>
     <Copyright>Copyright (C) 2026 Noel Chan – GPL-3.0-or-later</Copyright>
-    <Description>Switches display refresh rate on AC / battery</Description>
+    <Description>PowerHz: switches display refresh rate and Dynamic refresh rate on AC / battery</Description>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.Management" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,39 @@
+name: Report a problem
+description: Something in PowerHz doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. **Issues are public**, so please don't include personal information.
+        For a security problem, use the [private reporting form](https://github.com/noelchan127/powerhz/security/advisories/new) instead.
+
+        Tip: in PowerHz, open **About → Copy system info** and paste it below. It lists your Windows version, displays and settings.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: sysinfo
+    attributes:
+      label: System info
+      description: From About → Copy system info (app version, Windows version, displays, rates and settings).
+      render: text
+  - type: input
+    id: device
+    attributes:
+      label: Laptop or monitor model
+      placeholder: e.g. Lenovo IdeaPad Pro 5i Gen 11, Dell U2723QE
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics and driver version
+      placeholder: e.g. Intel Arc 140T, driver 32.0.101.6xxx
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else?
+      description: Other apps that change the refresh rate (e.g. Lenovo Vantage, Armoury Crate), screenshots, or when it started.

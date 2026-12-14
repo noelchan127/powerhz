@@ -1,23 +1,31 @@
-# Refresh Rate Switcher – end-to-end tests on a real Windows machine (run by GitHub Actions).
+# PowerHz – end-to-end tests on a real Windows machine (run by GitHub Actions).
 # Copyright (C) 2026 Noel Chan
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Covers: built-in self-test, silent install/uninstall, the "start with Windows" choice,
-# upgrading from the previous release, single-instance behaviour, the settings window,
+# upgrading from earlier releases (named Refresh Rate Switcher), single-instance behaviour, the settings window,
 # and idle memory / CPU use. Results and screenshots go to test-results\.
 
 $ErrorActionPreference = 'Stop'
 $results = Join-Path $PWD 'test-results'
 New-Item -ItemType Directory -Force $results | Out-Null
-$exeName = 'RefreshRateSwitcher.exe'
-$installDir = Join-Path $env:LOCALAPPDATA 'Programs\Refresh Rate Switcher'
+$exeName = 'PowerHz.exe'
+$installDir = Join-Path $env:LOCALAPPDATA 'Programs\PowerHz'
 $installedExe = Join-Path $installDir $exeName
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
-$uninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RefreshRateSwitcher'
-$settingsKey = 'HKCU:\Software\RefreshRateSwitcher'
-$setup = (Get-ChildItem out -Filter 'RefreshRateSwitcher-Setup-*.exe' | Select-Object -First 1).FullName
-$Version = [IO.Path]::GetFileNameWithoutExtension($setup) -replace '^RefreshRateSwitcher-Setup-', ''
+$uninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PowerHz'
+$settingsKey = 'HKCU:\Software\PowerHz'
+$setup = (Get-ChildItem out -Filter 'PowerHz-Setup-*.exe' | Select-Object -First 1).FullName
+$Version = [IO.Path]::GetFileNameWithoutExtension($setup) -replace '^PowerHz-Setup-', ''
+$windowTitle = 'PowerHz'
+# The same app under its old name, Refresh Rate Switcher (up to 1.2.4)
+$oldExeName = 'RefreshRateSwitcher.exe'
+$oldInstallDir = Join-Path $env:LOCALAPPDATA 'Programs\Refresh Rate Switcher'
+$oldInstalledExe = Join-Path $oldInstallDir $oldExeName
+$oldUninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RefreshRateSwitcher'
+$oldSettingsKey = 'HKCU:\Software\RefreshRateSwitcher'
+$oldLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Refresh Rate Switcher.lnk'
 $script:failures = 0
 $summary = New-Object System.Collections.Generic.List[string]
 
@@ -29,9 +37,11 @@ function Check([bool]$ok, [string]$what) {
 }
 function Note([string]$text) { Write-Host "      $text"; $summary.Add("      $text") }
 
-function RunValue { (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).RefreshRateSwitcher }
-function AppProcs { @(Get-Process RefreshRateSwitcher -ErrorAction SilentlyContinue) }
-function StopApp { AppProcs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1 }
+function RunValue { (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).PowerHz }
+function OldRunValue { (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).RefreshRateSwitcher }
+function AppProcs { @(Get-Process PowerHz -ErrorAction SilentlyContinue) }
+function OldAppProcs { @(Get-Process RefreshRateSwitcher -ErrorAction SilentlyContinue) }
+function StopApp { @(AppProcs; OldAppProcs) | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1 }
 
 function Install([string]$file, [string[]]$extra = @()) {
   # -Wait would also wait for anything setup starts; wait for setup itself, with a time limit
@@ -65,7 +75,7 @@ function Screenshot([string]$name) {
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-  $h = [W32]::FindWindow([NullString]::Value, 'Refresh Rate Switcher')
+  $h = [W32]::FindWindow([NullString]::Value, $windowTitle)
   if ($h -ne [IntPtr]::Zero) {
     $r = New-Object W32+RECT
     [W32]::GetWindowRect($h, [ref]$r) | Out-Null
@@ -89,7 +99,7 @@ function Usage([System.Diagnostics.Process]$p) {
   $p.Refresh()
   '{0:N1} MB in Task Manager (private working set), {1:N1} MB working set, {2} threads, {3} handles' -f ((PrivateWS $p) / 1MB), ($p.WorkingSet64 / 1MB), $p.Threads.Count, $p.HandleCount
 }
-$errorLog = Join-Path $env:TEMP 'RefreshRateSwitcher-errors.log'
+$errorLog = Join-Path $env:TEMP 'PowerHz-errors.log'
 Remove-Item $errorLog -ErrorAction SilentlyContinue
 
 # ------------------------------------------------------------------ machine info
@@ -108,13 +118,14 @@ Check ($p.ExitCode -eq 0) "self-test exit code $($p.ExitCode)"
 Write-Host "`n== Fresh silent install"
 StopApp
 Remove-Item $settingsKey -Recurse -ErrorAction SilentlyContinue
-Remove-ItemProperty $runKey RefreshRateSwitcher -ErrorAction SilentlyContinue
+Remove-ItemProperty $runKey PowerHz, RefreshRateSwitcher -ErrorAction SilentlyContinue
+Remove-Item $oldSettingsKey -Recurse -ErrorAction SilentlyContinue
 Check ((Install $setup) -eq 0) 'installer exit code 0'
 foreach ($f in $exeName, "$exeName.config", 'LICENSE.txt', 'Uninstall.exe') {
   Check (Test-Path (Join-Path $installDir $f)) "installed $f"
 }
 Check (-not (Test-Path (Join-Path $installDir 'app.ico'))) 'no unused loose icon file installed'
-$lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Refresh Rate Switcher.lnk'
+$lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'PowerHz.lnk'
 Check (Test-Path $lnk) 'Start Menu shortcut created'
 $u = Get-ItemProperty $uninstKey -ErrorAction SilentlyContinue
 Check ($u.DisplayVersion -eq $Version) "Installed apps entry shows version $($u.DisplayVersion)"
@@ -142,14 +153,14 @@ Write-Host "`n== Second launch opens the settings window"
 Start-Process $installedExe -Wait
 Start-Sleep 4
 Check ((AppProcs).Count -eq 1) 'still a single instance'
-$h = [W32]::FindWindow([NullString]::Value, 'Refresh Rate Switcher')
+$h = [W32]::FindWindow([NullString]::Value, $windowTitle)
 Check ($h -ne [IntPtr]::Zero) 'settings window opened'
 Screenshot 'installed-app'
 Note ('with window open: ' + (Usage $app))
 
 [W32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
 Start-Sleep 3
-Check ([W32]::FindWindow([NullString]::Value, 'Refresh Rate Switcher') -eq [IntPtr]::Zero) 'window closed'
+Check ([W32]::FindWindow([NullString]::Value, $windowTitle) -eq [IntPtr]::Zero) 'window closed'
 Check ((AppProcs).Count -eq 1) 'app keeps running in the tray after the window closes'
 Start-Sleep 2
 Note ('after closing window: ' + (Usage $app))
@@ -160,7 +171,7 @@ Screenshot 'after-close'
 $app.Refresh(); $h0 = $app.HandleCount
 for ($i = 1; $i -le 6; $i++) {
   Start-Process $installedExe -Wait; Start-Sleep 2
-  $hw = [W32]::FindWindow([NullString]::Value, 'Refresh Rate Switcher')
+  $hw = [W32]::FindWindow([NullString]::Value, $windowTitle)
   [W32]::PostMessage($hw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep 2
   if ($i -eq 1) { $app.Refresh(); $h1 = $app.HandleCount; $m1 = PrivateWS $app }
 }
@@ -171,15 +182,15 @@ Check ((PrivateWS $app) -le [Math]::Max($m1, $idlePrivate) * 1.5) 'no memory gro
 
 Start-Process $installedExe -ArgumentList '--background' -Wait
 Check ((AppProcs).Count -eq 1) 'a second --background launch exits quietly'
-Check ([W32]::FindWindow([NullString]::Value, 'Refresh Rate Switcher') -eq [IntPtr]::Zero) '…without opening the window'
+Check ([W32]::FindWindow([NullString]::Value, $windowTitle) -eq [IntPtr]::Zero) '…without opening the window'
 
 # ------------------------------------------------------------------ 4. uninstall
 Write-Host "`n== Uninstall"
 # As if the user had turned the app off in Task Manager → Startup apps
 New-Item $approvedKey -Force | Out-Null
-Set-ItemProperty $approvedKey RefreshRateSwitcher ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0))
+Set-ItemProperty $approvedKey PowerHz ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0))
 Uninstall
-Check ($null -eq (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).RefreshRateSwitcher) 'Startup apps on/off entry removed'
+Check ($null -eq (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).PowerHz) 'Startup apps on/off entry removed'
 Check (-not (Test-Path $installDir)) 'install folder removed'
 Check (-not (Test-Path $lnk)) 'Start Menu shortcut removed'
 Check (-not (Test-Path $uninstKey)) 'Installed apps entry removed'
@@ -201,18 +212,18 @@ Check ($null -ne (RunValue)) 'reinstall keeps the earlier choice (still on)'
 
 # Turned off in Task Manager → Startup apps: an upgrade must show it unticked and keep it off
 if (-not (Test-Path $approvedKey)) { New-Item $approvedKey -Force | Out-Null }
-Set-ItemProperty $approvedKey RefreshRateSwitcher ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0))
+Set-ItemProperty $approvedKey PowerHz ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0))
 Install $setup | Out-Null
 Check ($null -eq (RunValue)) 'upgrade keeps startup off when it was turned off in Task Manager'
-Check ($null -eq (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).RefreshRateSwitcher) '…and tidies up the Task Manager entry'
+Check ($null -eq (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).PowerHz) '…and tidies up the Task Manager entry'
 # Turned off in Task Manager, then ticked in the installer: really on again
 Install $setup @('/STARTUP') | Out-Null
-Set-ItemProperty $approvedKey RefreshRateSwitcher ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0))
+Set-ItemProperty $approvedKey PowerHz ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0))
 Install $setup @('/STARTUP') | Out-Null
 Check ((RunValue) -eq "`"$installedExe`" --background" -and
-       $null -eq (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).RefreshRateSwitcher) 'ticking it in the installer turns it back on in Task Manager too'
+       $null -eq (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).PowerHz) 'ticking it in the installer turns it back on in Task Manager too'
 # An "on" entry in Task Manager (even first byte) keeps the earlier choice
-Set-ItemProperty $approvedKey RefreshRateSwitcher ([byte[]](2,0,0,0,0,0,0,0,0,0,0,0))
+Set-ItemProperty $approvedKey PowerHz ([byte[]](2,0,0,0,0,0,0,0,0,0,0,0))
 Install $setup | Out-Null
 Check ($null -ne (RunValue)) 'upgrade keeps startup on when Task Manager shows it on'
 Uninstall
@@ -241,56 +252,83 @@ $decoy.Refresh(); Check (-not $decoy.HasExited) 'unrelated program with the same
 Stop-Process -Id $decoy.Id -Force -ErrorAction SilentlyContinue
 Uninstall
 
-# ------------------------------------------------------------------ 6. upgrade from the previous release
-Write-Host "`n== Upgrade from 1.1.3"
+# ------------------------------------------------------------------ 6. upgrade from 1.1.3 (Refresh Rate Switcher)
+# Checks that the old app is closed and removed, and what it leaves behind is moved to PowerHz
+function OldAppGone([string]$what) {
+  Check ((OldAppProcs).Count -eq 0) "$what`: the running Refresh Rate Switcher was closed"
+  Check (-not (Test-Path $oldInstallDir)) "$what`: Refresh Rate Switcher's folder removed"
+  Check (-not (Test-Path $oldUninstKey)) "$what`: Refresh Rate Switcher removed from Installed apps"
+  Check (-not (Test-Path $oldLnk)) "$what`: Refresh Rate Switcher's Start Menu shortcut removed"
+  Check ($null -eq (OldRunValue) -and $null -eq (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).RefreshRateSwitcher) "$what`: Refresh Rate Switcher's startup entry removed"
+  Check (Test-Path $installedExe) "$what`: PowerHz installed"
+}
+
+Write-Host "`n== Upgrade from 1.1.3 (Refresh Rate Switcher)"
 $old = Join-Path $env:RUNNER_TEMP 'old'
 New-Item -ItemType Directory -Force $old | Out-Null
 try {
   gh release download v1.1.3 --repo $env:GITHUB_REPOSITORY --pattern '*.exe' --dir $old --clobber
   $oldSetup = Get-ChildItem $old -Filter '*Setup*.exe' | Select-Object -First 1
   Install $oldSetup.FullName | Out-Null
-  Start-Process $installedExe; Start-Sleep 6           # 1.1.3 first run: saves settings, adds startup entry
-  Note ('1.1.3 for comparison: ' + (Usage (AppProcs)[0]))
+  Start-Process $oldInstalledExe; Start-Sleep 6           # 1.1.3 first run: saves settings, adds startup entry
+  Note ('1.1.3 for comparison: ' + (Usage (OldAppProcs)[0]))
   # 1.1.3 is left running: it predates the exit signal, so setup has to stop it by its exact path
-  Note "1.1.3 startup entry: $(RunValue)"
-  $legacy = Get-ItemProperty $settingsKey
+  Note "1.1.3 startup entry: $(OldRunValue)"
+  $legacy = Get-ItemProperty $oldSettingsKey
   Note "1.1.3 settings: $($legacy.PluggedInHz)/$($legacy.BatteryHz) Hz, display $($legacy.Display)"
-  Set-ItemProperty $settingsKey PluggedInHz 61   # recognisable values to check the migration
-  Set-ItemProperty $settingsKey BatteryHz 59
+  Set-ItemProperty $oldSettingsKey PluggedInHz 61   # recognisable values to check the migration
+  Set-ItemProperty $oldSettingsKey BatteryHz 59
 
   Check ((Install $setup) -eq 0) 'upgrade over a running 1.1.3: exit code 0'
-  Check ((AppProcs).Count -eq 0) 'upgrade stopped the running 1.1.3'
-  Check ((RunValue) -eq "`"$installedExe`" --background") 'upgrade updates the startup entry to tray-only'
+  OldAppGone 'upgrade from 1.1.3'
+  Check ((RunValue) -eq "`"$installedExe`" --background") 'startup entry moved to PowerHz (tray-only)'
   Start-Process $installedExe -ArgumentList '--background'; Start-Sleep 6; StopApp
   $migrated = @(Get-ChildItem "$settingsKey\Displays" | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.Managed -eq 1 })
   Check ($migrated.Count -eq 1 -and $migrated[0].PluggedInHz -eq 61 -and $migrated[0].BatteryHz -eq 59) `
         "1.1.3 rates carried over to the display it controlled ($($migrated.Count) switched display)"
+  Check (-not (Test-Path $oldSettingsKey)) 'old settings moved to PowerHz (none left under the old name)'
   Uninstall
-  Check (-not (Test-Path $settingsKey) -and $null -eq (RunValue)) 'uninstall after upgrade leaves nothing behind'
+  Check (-not (Test-Path $settingsKey) -and -not (Test-Path $oldSettingsKey) -and $null -eq (RunValue)) 'uninstall after upgrade leaves nothing behind'
 } catch {
   Check $false "upgrade test: $_"
 }
 
-# ------------------------------------------------------------------ 7. upgrade from the previous 1.2.x release
+# ------------------------------------------------------------------ 7. upgrade from the last 1.2.x release (Refresh Rate Switcher)
 $prev = gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --limit 20 --json tagName --jq '.[].tagName' |
         Where-Object { $_ -match '^v1\.2\.' -and $_ -ne "v$Version" } | Select-Object -First 1
-Write-Host "`n== Upgrade from $prev"
+Write-Host "`n== Upgrade from $prev (Refresh Rate Switcher)"
 if ($prev) {
   try {
     $old2 = Join-Path $env:RUNNER_TEMP 'old2'
     New-Item -ItemType Directory -Force $old2 | Out-Null
     gh release download $prev --repo $env:GITHUB_REPOSITORY --pattern '*.exe' --dir $old2 --clobber
     $prevSetup = Get-ChildItem $old2 -Filter '*Setup*.exe' | Select-Object -First 1
+
+    # a) running, starts with Windows, a recognisable choice in its settings
     Install $prevSetup.FullName | Out-Null
-    Start-Process $installedExe -ArgumentList '--background'; Start-Sleep 6
-    Set-ItemProperty $settingsKey Notifications 0      # a recognisable choice that must survive the upgrade
-    $savedBefore = @(Get-ChildItem "$settingsKey\Displays").Count
+    Start-Process $oldInstalledExe -ArgumentList '--background'; Start-Sleep 6
+    Set-ItemProperty $oldSettingsKey Notifications 0
+    $savedBefore = @(Get-ChildItem "$oldSettingsKey\Displays").Count
     Check ((Install $setup) -eq 0) "upgrade over a running $prev`: exit code 0"
-    Check ((AppProcs).Count -eq 0) "$prev was asked to exit and closed"
-    Check ((Get-ItemProperty $settingsKey).Notifications -eq 0 -and @(Get-ChildItem "$settingsKey\Displays").Count -eq $savedBefore) 'settings kept'
-    Check ((RunValue) -eq "`"$installedExe`" --background") 'startup entry kept'
-    Check (-not (Test-Path (Join-Path $installDir 'app.ico'))) "loose icon file from $prev removed"
+    OldAppGone "upgrade from $prev"
+    Check ((RunValue) -eq "`"$installedExe`" --background") 'starts with Windows as before (now as PowerHz)'
+    Start-Process $installedExe -ArgumentList '--background'; Start-Sleep 6
+    Check ((AppProcs).Count -eq 1) 'PowerHz starts after the upgrade'
+    StopApp
+    Check ((Get-ItemProperty $settingsKey).Notifications -eq 0 -and @(Get-ChildItem "$settingsKey\Displays").Count -eq $savedBefore) `
+          "settings moved to PowerHz ($savedBefore display(s), notifications still off)"
+    Check (-not (Test-Path $oldSettingsKey)) 'no settings left under the old name'
     Uninstall
+
+    # b) turned off in Task Manager → Startup apps: stays off after the upgrade
+    Install $prevSetup.FullName | Out-Null
+    if (-not (Test-Path $approvedKey)) { New-Item $approvedKey -Force | Out-Null }
+    Set-ItemProperty $approvedKey RefreshRateSwitcher ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0))
+    Check ((Install $setup) -eq 0) "upgrade from $prev with startup turned off in Task Manager: exit code 0"
+    Check ($null -eq (RunValue)) '…PowerHz doesn''t start with Windows either'
+    OldAppGone "upgrade from $prev (startup off)"
+    Uninstall
+    Remove-Item $oldSettingsKey -Recurse -ErrorAction SilentlyContinue
   } catch { Check $false "upgrade from $prev`: $_" }
 } else { Note 'no earlier 1.2.x release to upgrade from' }
 
@@ -298,7 +336,7 @@ if ($prev) {
 Write-Host "`n== Reinstall into a different folder while the app is running"
 Install $setup | Out-Null
 Start-Process $installedExe -ArgumentList '--background'; Start-Sleep 5
-$otherDir = Join-Path $env:LOCALAPPDATA 'Programs\RRS Other Folder'
+$otherDir = Join-Path $env:LOCALAPPDATA 'Programs\PowerHz Other Folder'
 $p = Start-Process $setup -ArgumentList '/S', "/D=$otherDir" -PassThru; $p.WaitForExit(120000) | Out-Null
 Check ($p.ExitCode -eq 0) 'install into another folder: exit code 0'
 Check ((AppProcs).Count -eq 0) 'the copy running from the old folder was closed'

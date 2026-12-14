@@ -1,4 +1,4 @@
-# Refresh Rate Switcher: notes for AI agents
+# PowerHz: notes for AI agents
 
 Read this first, whichever AI tool you are (Claude, Codex, Gemini, etc.). `CLAUDE.md` and `GEMINI.md` only point here. Keep it up to date when how the repo is built, tested or released changes. `README.md` is for people.
 
@@ -8,9 +8,10 @@ Read this first, whichever AI tool you are (Claude, Codex, Gemini, etc.). `CLAUD
 - Commit as `Noel Chan <noelchan127@users.noreply.github.com>`, plus any attribution trailer your tool requires.
 
 ## What it is
-- A Windows tray app (C#, .NET 10, WinForms) that switches display refresh rate between AC power and battery. Installed with an NSIS installer (`installer.nsi`).
-- Not compatible with Windows 11 Dynamic Refresh Rate (DRR); keep that stated in the README.
-- Main files: `Program.cs` (entry; `--selftest <dir>` runs built-in checks for CI), `TrayApp.cs`, `TrayMenu.cs`, `SettingsForm.cs`, `Settings.cs`, `NativeDisplay.cs` (Windows display APIs), `DisplayCache.cs`, `SelfTest.cs`.
+- A Windows tray app (C#, .NET Framework 4.8 built with the .NET 10 SDK, WinForms) that switches display refresh rate between AC power and battery, including Windows 11 Dynamic refresh rate (DRR). Installed with an NSIS installer (`installer.nsi`).
+- Named **Refresh Rate Switcher** up to 1.2.4. The old names stay in the code on purpose, for upgrades: `Settings.LegacyKeyPath` (settings moved on first start), and in `installer.nsi` the `OLD*` defines (closes and removes the old app, keeps its startup choice). Tests in `test-windows.ps1` install the last old-name releases and upgrade them.
+- DRR: `NativeDisplay` reads `DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE` (0x10) with the Windows 11 virtual-refresh-rate query flags, and turns it on or off with `SetDisplayConfig` (dry run with `SDC_VALIDATE`, apply, then read back). Windows stores Dynamic as the BOOST flag + the path's "virtual" rate a whole fraction of the panel's rate (120 → 60 Hz: same numerator, denominator ×2), and only accepts it in a dry run while the panel runs at 120 Hz or more: `CheckDrrSupport` returns null (unknown) below that. Whether to offer it is `TrayApp.DecideDrr` (remembered per display as `DrrKnown`; a final no from Windows — `DrrFailure.Refused`/`Ignored` — sets `DrrRefused` on a display never seen working, or adds the top rate to `DrrRefusedTops` on one where it works; any other failure blocks Dynamic on that display for the session, so the fallback's display change can't loop). Switching one display is `TrayApp.ApplyDisplay` with an `IDisplayDriver`, played by `FakeDriver` in the self-test scenarios. New displays default to Dynamic only when confirmed. One "Dynamic (n Hz)" per rate ≥ 120 Hz (`RateTarget.DynamicTops`); the chosen top is `PluggedInDynamicHz`/`BatteryDynamicHz`, the fixed Hz stays as the fallback. What it asked Windows is kept in `NativeDisplay.DrrLog` and shown in "Copy system info" (with graphics driver info from WMI). CI's virtual monitors don't support DRR, so real behaviour can only be checked on a DRR laptop or monitor.
+- Main files: `Program.cs` (entry; `--selftest <dir>` runs built-in checks for CI), `TrayApp.cs`, `TrayMenu.cs`, `SettingsForm.cs`, `Settings.cs`, `NativeDisplay.cs` (Windows display APIs), `AppHost.cs` (`AppInfo`, `RateTarget`), `DisplayCache.cs`, `SelfTest.cs`.
 
 ## Making a change
 1. Work on a `feature/...` branch and open a pull request into `main`. CI (`release.yml`) builds the app and installer and runs the Windows end-to-end tests (`.github/scripts/test-windows.ps1`); `hardware-sim.yml` runs virtual-monitor and battery scenarios on pull requests and `test/**` branches. Merge when both are green. Docs-only changes can go straight to `main`.
@@ -18,9 +19,9 @@ Read this first, whichever AI tool you are (Claude, Codex, Gemini, etc.). `CLAUD
 3. **Don't change the version** for ordinary changes. Note them in `.github/release-notes.md` for the next release.
 
 ## Releasing (only when the owner explicitly says so)
-1. Bump the version in `RefreshRateSwitcher.csproj` (`<Version>`) and `installer.nsi` (`!define VERSION`); CI fails if they differ. Update `.github/release-notes.md`.
+1. Bump the version in `PowerHz.csproj` (`<Version>`) and `installer.nsi` (`!define VERSION`); CI fails if they differ. Update `.github/release-notes.md`.
 2. Merge to `main`.
-3. Run the "Build and release" workflow by hand (`workflow_dispatch`, input `version`), e.g. `gh api -X POST repos/noelchan127/refresh-rate-switcher/actions/workflows/release.yml/dispatches -f ref=main -f inputs[version]=1.2.5`. It creates tag `v<version>` and the release with the installer, checksums and build provenance.
+3. Run the "Build and release" workflow by hand (`workflow_dispatch`, input `version`), e.g. `gh api -X POST repos/noelchan127/powerhz/actions/workflows/release.yml/dispatches -f ref=main -f inputs[version]=1.2.5`. It creates tag `v<version>` and the release with the installer, checksums and build provenance.
 4. Agent sessions can't push tags or use the releases API; the workflow does both.
 5. Check the run succeeded and the release has its files, then tell the owner.
 
