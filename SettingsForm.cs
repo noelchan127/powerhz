@@ -520,7 +520,8 @@ namespace PowerHz
                               $"physical {d.PhysicalHz:0.##} Hz, virtual {d.VirtualHz:0.##} Hz, path flags 0x{d.PathFlags:X}");
                 sb.AppendLine(ds == null ? "  settings: none"
                     : $"  settings: {(ds.Managed ? "switched" : "not switched")}, plugged in {Setting(ds, true)}, battery {Setting(ds, false)}" +
-                      (ds.DrrKnown ? ", Dynamic known to work" : "") + (ds.DrrRefused ? ", Dynamic refused by Windows" : ""));
+                      (ds.DrrKnown ? ", Dynamic known to work" : "") + (ds.DrrRefused ? ", Dynamic refused by Windows" : "") +
+                      (ds.DrrRefusedTops.Count > 0 ? $", Dynamic refused at {string.Join("/", ds.DrrRefusedTops)} Hz" : ""));
             }
             var log = NativeDisplay.DrrLog;
             if (log.Count > 0)

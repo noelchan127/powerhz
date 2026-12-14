@@ -53,6 +53,7 @@ namespace PowerHz
         None,
         Refused,   // Windows refused every request with the panel at the top rate: not available at that rate
         Ignored,   // Windows accepted the request but didn't turn it on (a virtual machine's display does this)
+        Busy,      // Windows said "access denied": the display can't be changed right now (lock screen after waking)
         Error,     // anything else (display gone, driver busy…): may work another time
     }
 
@@ -118,6 +119,7 @@ namespace PowerHz
         internal const uint DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE = 0x10;   // "Dynamic refresh rate" is on
         const int DISPLAYCONFIG_MODE_INFO_TYPE_TARGET = 2;
         const int ERROR_INSUFFICIENT_BUFFER = 122;
+        const int ERROR_ACCESS_DENIED = 5;   // SetDisplayConfig while the lock screen (another desktop) is showing
         const int DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
         const int DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
         const uint TARGET_NAME_EDID_IDS_VALID = 0x4;
@@ -545,11 +547,15 @@ namespace PowerHz
                     c0 = after; i0 = idx2;
                 }
                 // The panel was at topHz for all of these, so Windows' refusals are its real answer for that rate
-                failure = codes.All(x => x.StartsWith("check ")) ? DrrFailure.Refused
+                // "Access denied" says nothing about the display: Windows lets no app change it while the lock
+                // screen shows (e.g. just after waking). Never taken as a final no.
+                failure = codes.Any(x => x == $"check {ERROR_ACCESS_DENIED}" || x == $"apply {ERROR_ACCESS_DENIED}") ? DrrFailure.Busy
+                        : codes.All(x => x.StartsWith("check ")) ? DrrFailure.Refused
                         : codes.All(x => x == "apply 0" || x.StartsWith("check ")) ? DrrFailure.Ignored
                         : DrrFailure.Error;
                 Log($"{Short(deviceName)} turning on: {string.Join(", ", codes)} → {failure}");
-                return failure == DrrFailure.Refused ? $"Windows doesn't offer Dynamic refresh rate at {topHz} Hz for this display."
+                return failure == DrrFailure.Busy ? "Windows isn't allowing display changes right now (locked?)."
+                     : failure == DrrFailure.Refused ? $"Windows doesn't offer Dynamic refresh rate at {topHz} Hz for this display."
                      : failure == DrrFailure.Ignored ? "Windows doesn't turn on Dynamic refresh rate for this display."
                      : "Windows didn't turn on Dynamic refresh rate (" + string.Join(", ", codes) + ").";
             }

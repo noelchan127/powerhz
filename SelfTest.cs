@@ -742,6 +742,22 @@ namespace PowerHz
                 Check(o.NoticeText.Contains("couldn't be set either") && o.Retry, $"fallback failed too: said so, and retried [{o.NoticeText}]");
             }
 
+            // 9. Woken to the lock screen: Windows denies every change. Not taken as "unsupported", Dynamic not blocked,
+            //    no fallback, no notice; tried again (and after unlocking)
+            {
+                var d = Screen(true);
+                d.CurrentHz = 120; d.PhysicalHz = 120;
+                var ds = new DisplaySettings { Key = d.Key, Managed = true, PluggedInHz = 120, BatteryHz = 60, DrrKnown = true };
+                TrayApp.Store(ds, false, 120, true);
+                var blocked = new HashSet<string>();
+                var drv = new FakeDriver { D = d, Dynamic = top => DrrFailure.Busy };
+                var o = TrayApp.ApplyDisplay(d, ds, false, mon, true, false, new ApplyCache(), blocked, drv);
+                Check(o.Busy && o.Retry && o.NoticeTitle == null && blocked.Count == 0 && ds.DrrRefusedTops.Count == 0 && !ds.DrrRefused &&
+                      !drv.Calls.Any(c => c.StartsWith("fixed")),
+                      $"lock screen after waking: retried later, Dynamic still offered, no fallback or notice [{string.Join(", ", drv.Calls)}]");
+                Check(RateTarget.DynamicTops(mon, ds).Contains(120), "…and Dynamic (120 Hz) is still offered");
+            }
+
             // 6. Fixed rates still switch and retry as before
             {
                 var d = Screen(true);

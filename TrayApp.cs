@@ -108,6 +108,7 @@ namespace PowerHz
 
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
 
             _lastAC = OnAC;
             Apply("startup");
@@ -204,6 +205,7 @@ namespace PowerHz
         internal sealed class DisplayOutcome
         {
             public bool DriverCalled, Retry, SettingsChanged;
+            public bool Busy;                          // Windows allowed no display change (locked): try again after unlocking
             public string Set;                         // what it was set to, e.g. "Dynamic (120 Hz)"; null = nothing
             public string NoticeTitle, NoticeText;     // a message to show, if any
             public bool NoticeIsWarning;
@@ -251,6 +253,14 @@ namespace PowerHz
             // A final no is remembered in the settings, which already stops it being tried again (only that top
             // rate where Dynamic works at others, so those stay offered). Any other failure blocks Dynamic on this
             // display for the session, so the fallback's own display change doesn't try it again.
+            // Windows allowed no change at all (lock screen): nothing is learnt about Dynamic and no fallback can
+            // be set either. Quietly tried again shortly and after unlocking.
+            if (failure == DrrFailure.Busy)
+            {
+                o.Busy = true;
+                if (cache.Failed(d.Key, d.DeviceName, target.Code, ac) < ApplyCache.MaxTries) o.Retry = true;
+                return o;
+            }
             bool final = failure == DrrFailure.Refused || failure == DrrFailure.Ignored;
             if (final) { ds.DrrFailedFor(target.Hz); o.SettingsChanged = true; }
             else drrBlocked.Add(DrrKey(d));
@@ -357,6 +367,20 @@ namespace PowerHz
             else if (mode == PowerModes.Resume) { _displayCache.Invalidate(); _drr.Clear(); _drrBlocked.Clear(); Schedule("resume", 4000); }
         }
 
+        // Windows lets no app change the display while the lock screen shows (it answers "access denied"),
+        // e.g. when waking from sleep. Switching waits until the user is back, then everything is re-applied.
+        bool _locked, _applyOnUnlock;
+
+        void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.ConsoleDisconnect) _locked = true;
+            else if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect)
+            {
+                _locked = false;
+                if (_applyOnUnlock) { _applyOnUnlock = false; Schedule("resume", 1000); }
+            }
+        }
+
         void OnDisplaySettingsChanged(object sender, EventArgs e)
         {
             _displayCache.Invalidate();
@@ -412,6 +436,14 @@ namespace PowerHz
         {
             long started = System.Diagnostics.Stopwatch.GetTimestamp(), driverTicks = 0;
             _notifyTicks = 0;
+            if (_locked)
+            {
+                // Done after unlocking; the power source isn't marked as handled, so a change is still announced then
+                _applyOnUnlock = true;
+                _testPower?.Log($"locked: {reason} waits for unlock");
+                UpdateIcon();
+                return;
+            }
             List<DisplayInfo> displays;
             try { displays = Displays(); }
             catch { return; }
@@ -458,6 +490,7 @@ namespace PowerHz
                         _displayCache.InvalidateDisplays();   // the icon and window should show the new rate
                     }
                     retry |= o.Retry;
+                    if (o.Busy) _applyOnUnlock = true;
                     save |= o.SettingsChanged;
                     if (o.Set != null) changed.Add(displays.Count > 1 ? $"{d.Name}: {o.Set}" : $"Refresh rate set to {o.Set}");
                     if (o.NoticeTitle != null)
@@ -627,6 +660,7 @@ namespace PowerHz
         {
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
             _form?.Close();
             _debounce.Dispose();
             _showWait.Unregister(null);

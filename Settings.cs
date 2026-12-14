@@ -122,7 +122,7 @@ namespace PowerHz
                                         BatteryDynamicHz = ReadInt(e, "BatteryDynamicHz", 0),
                                         DrrKnown = ReadInt(e, "DrrKnown", 0) != 0,
                                         DrrRefused = ReadInt(e, "DrrRefused", 0) != 0,
-                                        DrrRefusedTops = ReadInts(e, "DrrRefusedTops"),
+                                        DrrRefusedTops = ReadInts(e, "DrrRefusedRates"),   // test builds' "DrrRefusedTops" could hold a lock-screen refusal: dropped
                                     };
                                     // 1.2.0/1.2.1 didn't save the port, but put it in the ID of identical monitors
                                     ds.Port = (e.GetValue("Port") as string) ?? PortFromKey(ds.Key);
@@ -247,7 +247,8 @@ namespace PowerHz
                             e.SetValue("BatteryDynamicHz", ds.BatteryDynamicHz, RegistryValueKind.DWord);
                             e.SetValue("DrrKnown", ds.DrrKnown ? 1 : 0, RegistryValueKind.DWord);
                             e.SetValue("DrrRefused", ds.DrrRefused ? 1 : 0, RegistryValueKind.DWord);
-                            e.SetValue("DrrRefusedTops", string.Join(",", ds.DrrRefusedTops), RegistryValueKind.String);
+                            e.SetValue("DrrRefusedRates", string.Join(",", ds.DrrRefusedTops), RegistryValueKind.String);
+                            try { e.DeleteValue("DrrRefusedTops", false); } catch { }
                             e.SetValue("Port", ds.Port ?? "", RegistryValueKind.String);
                         }
                     }
