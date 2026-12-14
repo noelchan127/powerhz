@@ -10,7 +10,7 @@
     <RootNamespace>PowerHz</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.2.4</Version>
+    <Version>1.3.0</Version>
     <Product>PowerHz</Product>
     <Company>Noel Chan</Company>
     <Authors>Noel Chan</Authors>

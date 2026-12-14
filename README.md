@@ -151,6 +151,8 @@ Settings → System → Display → Advanced display, and PowerHz turns it on or
   screens where it works, offers it on built-in screens of 120 Hz or more, and on an external monitor once
   Windows has shown it works there (it's on, or the monitor ran at 120 Hz or more when PowerHz asked).
 - Displays without DRR, and Windows 10, show only fixed rates.
+- After the PC wakes from sleep, PowerHz switches once you unlock: Windows doesn't allow display changes on the
+  lock screen.
 - The tray icon has a short bar under the number while Dynamic is on.
 - **Copy system info** (About tab) shows each display's Dynamic refresh rate state, your graphics driver, and
   what PowerHz asked Windows, which helps if something doesn't work on your PC.
