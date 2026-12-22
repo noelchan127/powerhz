@@ -225,6 +225,7 @@ namespace PowerHz
             public bool DriverCalled, Retry, SettingsChanged;
             public bool Busy;                          // Windows allowed no display change (locked): try again after unlocking
             public string Set;                         // what it was set to, e.g. "Dynamic (120 Hz)"; null = nothing
+            public RateTarget Target;                  // …the same, as a target
             public string NoticeTitle, NoticeText;     // a message to show, if any
             public bool NoticeIsWarning;
         }
@@ -243,7 +244,7 @@ namespace PowerHz
                                                     bool early = false)
         {
             var o = new DisplayOutcome();
-            var target = RateTarget.For(ds, ac, rates, ds.Dynamic(ac) && drrSupported);
+            var target = o.Target = RateTarget.For(ds, ac, rates, ds.Dynamic(ac) && drrSupported);
             if (target.Hz <= 0) { o.Retry = true; return o; }   // driver hasn't reported rates yet
             if (displayChange && cache.Skip(d.Key, d.DeviceName, target.Code, ac)) return o;
             if (target.IsMet(d)) { cache.Succeeded(d.Key, d.DeviceName, target.Code, ac); return o; }
@@ -551,6 +552,7 @@ namespace PowerHz
             }
 
             var changed = new List<string>();
+            RateTarget? lastSet = null;
             var settled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool retry = false, busy = false;
             long firstDriverCall = 0;
@@ -575,7 +577,11 @@ namespace PowerHz
                     if (!o.Retry && o.NoticeTitle == null) settled.Add(d.Key);
                     if (o.Busy) busy = _applyOnUnlock = true;
                     save |= o.SettingsChanged;
-                    if (o.Set != null) changed.Add(displays.Count > 1 ? $"{d.Name}: {o.Set}" : $"Refresh rate set to {o.Set}");
+                    if (o.Set != null)
+                    {
+                        changed.Add(displays.Count > 1 ? $"{d.Name}: {o.Set}" : $"Refresh rate set to {o.Set}");
+                        lastSet = o.Target;
+                    }
                     if (o.NoticeTitle != null)
                         Notify(o.NoticeTitle, o.NoticeText, o.NoticeIsWarning ? ToolTipIcon.Warning : ToolTipIcon.Info, force: true);
                 }
@@ -611,7 +617,7 @@ namespace PowerHz
                 NoteSwitch(reason, _signalAt == 0 ? (long?)null : Ms(firstDriverCall - _signalAt), Ms(driverTicks),
                            changed.Count > 0 ? string.Join("; ", changed) : "not set");
             _signalAt = 0;
-            if (announce) Notify(AppInfo.StateName(ac), string.Join("\n", changed));
+            if (announce) Notify(AppInfo.StateName(ac), string.Join("\n", changed), picture: changed.Count == 1 ? lastSet : null);
             if (_testPower != null)
             {
                 long total = System.Diagnostics.Stopwatch.GetTimestamp() - started, f = System.Diagnostics.Stopwatch.Frequency;
@@ -669,14 +675,16 @@ namespace PowerHz
             _testPower?.Log("switch " + line);
         }
 
-        void Notify(string title, string text, ToolTipIcon icon = ToolTipIcon.Info, bool force = false)
+        /// <param name="picture">The rate its picture shows; null = the same as the tray icon.</param>
+        void Notify(string title, string text, ToolTipIcon icon = ToolTipIcon.Info, bool force = false, RateTarget? picture = null)
         {
             if (!_settings.Notifications && !force) return;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             _testPower?.Log($"notify {icon}: {title} | {text.Replace("\n", " / ")}");
             // Information gets the current rate as its picture; a warning keeps Windows' warning sign
-            if (icon != ToolTipIcon.Info || !Balloon.Show(_tray, title, text, RenderIcon(_iconDrawn.hz, Color.FromArgb(_iconDrawn.argb),
-                                                                                         Balloon.IconSize, _iconDrawn.dynamic)))
+            if (icon != ToolTipIcon.Info ||
+                !Balloon.Show(_tray, title, text, RenderIcon(picture?.Hz ?? _iconDrawn.hz, Color.FromArgb(_iconDrawn.argb),
+                                                             Balloon.IconSize, picture?.Dynamic ?? _iconDrawn.dynamic)))
                 _tray.ShowBalloonTip(3000, title, text, icon);
             _notifyTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }

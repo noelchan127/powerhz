@@ -224,6 +224,7 @@ Power 'ac resume'
 Check (Wait-Until { (VHz) -eq '165' } 15) "wake on AC after the driver reset the rate: back to 165 Hz (now $(VHz))"
 
 # Windows often sends a battery-% update right after waking: it mustn't cancel the wake re-apply
+Start-Sleep 6   # past the few seconds in which a reset rate is corrected anyway, so this tests the wake itself
 $d = Virtual | Select-Object -First 1
 [Disp]::SetMode($d.Device, $d.Width, $d.Height, 60, 1) | Out-Null
 Start-Sleep 3
