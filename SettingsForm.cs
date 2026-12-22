@@ -523,6 +523,11 @@ namespace PowerHz
                       (ds.DrrKnown ? ", Dynamic known to work" : "") + (ds.DrrRefused ? ", Dynamic refused by Windows" : "") +
                       (ds.DrrRefusedTops.Count > 0 ? $", Dynamic refused at {string.Join("/", ds.DrrRefusedTops)} Hz" : ""));
             }
+            if (TrayApp.SwitchLog.Count > 0)
+            {
+                sb.AppendLine("Last switches:");
+                foreach (var line in TrayApp.SwitchLog) sb.AppendLine("  " + line);
+            }
             var log = NativeDisplay.DrrLog;
             if (log.Count > 0)
             {

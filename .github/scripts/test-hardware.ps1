@@ -165,6 +165,55 @@ Check (Wait-Until { (VHz) -eq '60' }) "unplug again: 60 Hz (now $(VHz))"
 Power 'ac'
 Check (Wait-Until { (VHz) -eq '165' }) "plug in again: 165 Hz (now $(VHz))"
 
+# How long after Windows' event the app asks for the new rate (the app's "switch" log line)
+function SignalMs([int]$n) {
+  foreach ($l in LogLinesSince $n) { if ($l -match 'switch power change: started (\d+) ms after') { return [int]$Matches[1] } }
+  return -1
+}
+Start-Sleep 5   # longer than the bounce wait, like a real unplug
+$n = LogCount
+Power 'battery'
+Check (Wait-Until { LogHas $n 'switch power change' }) 'unplug after a while: switched'
+$ms = SignalMs $n
+Check ($ms -ge 0 -and $ms -lt 250) "…without the half-second wait: started $ms ms after the event"
+
+# A USB-C charger that connects, drops out and connects again while it negotiates
+Start-Sleep 5
+$n = LogCount
+Power 'ac'; Start-Sleep -Milliseconds 250
+Power 'battery'; Start-Sleep -Milliseconds 150
+Power 'ac'
+Start-Sleep 5
+$sw = @(LogLinesSince $n | Where-Object { $_ -match ' switch ' })
+Check ((VHz) -eq '165' -and $sw.Count -eq 1) "charger that drops out while connecting: one switch, not three ($($sw.Count)), ends at $(VHz) Hz"
+
+# …and one that really goes back to battery within the wait
+$n = LogCount
+Power 'battery'; Start-Sleep -Milliseconds 300
+Power 'ac'; Start-Sleep -Milliseconds 700
+Power 'battery'
+Check (Wait-Until { (VHz) -eq '60' }) "unplug, plug in, unplug within a second: ends at the battery rate (now $(VHz))"
+Start-Sleep 3
+Check ((VHz) -eq '60') "…and stays there ($(VHz))"
+
+# Another program (a laptop maker's tool, the driver) resets the rate just after the switch
+Start-Sleep 3
+$n = LogCount
+Power 'ac'
+Check (Wait-Until { (VHz) -eq '165' }) "plug in: 165 Hz (now $(VHz))"
+$d = Virtual | Select-Object -First 1
+[Disp]::SetMode($d.Device, $d.Width, $d.Height, 60, 1) | Out-Null
+Start-Sleep 4
+Check ((VHz) -eq '165' -and (LogHas $n 'changed right after switching')) "reset by another program right after the switch: corrected (now $(VHz))"
+$d = Virtual | Select-Object -First 1
+[Disp]::SetMode($d.Device, $d.Width, $d.Height, 120, 1) | Out-Null
+Start-Sleep 4
+Check ((VHz) -eq '120') "…only once: a second change is left alone ($(VHz))"
+Power 'battery'; Check (Wait-Until { (VHz) -eq '60' }) "unplug: 60 Hz (now $(VHz))"
+Start-Sleep 3
+Power 'ac'; Check (Wait-Until { (VHz) -eq '165' }) "plug in: 165 Hz (now $(VHz))"
+Start-Sleep 3
+
 # ------------------------------------------------------------------ sleep
 Write-Host "`n== Wake from sleep"
 # Some drivers reset the rate during sleep; the app sets it again on wake
@@ -301,6 +350,8 @@ $ownSorted = $own | Sort-Object
 $typical = $ownSorted[[int]($own.Count / 2)]; $slowest = $ownSorted[-1]
 $drvMax = ($drv | Measure-Object -Maximum).Maximum; $ntfMax = ($ntf | Measure-Object -Maximum).Maximum
 Note "re-applies after events: $($own.Count); the app's own work: typical $typical ms, slowest $slowest ms; Windows switching the mode: up to $drvMax ms; Windows showing a notification: up to $ntfMax ms"
+$sig = @(Get-Content $eventLog | ForEach-Object { if ($_ -match 'switch power change: started (\d+) ms after') { [int]$Matches[1] } }) | Sort-Object
+Note "from Windows reporting plug in/unplug to the app asking for the new rate: $($sig -join ', ') ms (about 500 = a second change within 2 s, waited on purpose)"
 Check ($own.Count -gt 20) 're-apply timings recorded'
 # GitHub's runners vary a lot: the same code measured 16–49 ms typical on different days (Dec 2026), so this
 # catches big slow-downs (a stuck call, an accidental loop), not small ones. Compare the noted figures over time.

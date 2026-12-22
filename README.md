@@ -114,12 +114,11 @@ graphics driver update) is set back to its rate when it returns.
 The **About** tab shows the version, copyright and licence (it opens the copy installed with the app), and
 links to the latest release, the source code, issues and the private security reporting form. The app itself never connects
 to the internet, so it doesn't check for updates automatically: to update, download the latest installer and
-run it. **Copy system info** copies your display details to paste into a report.
+run it. **Copy system info** copies your display details, and how long the last switches took, to paste into a report.
 
 <p align="center"><img src="docs/screenshots/about.png" width="380" alt="About tab: version 1.3.0, copyright Noel Chan, licence, update, source code and problem-report links, and Copy system info"></p>
 
-When the power source changes it switches the rate about half a second later and, if notifications are on,
-tells you:
+When the power source changes it switches the rate straight away and, if notifications are on, tells you:
 
 <img src="docs/screenshots/notification-plugged-in.png" width="380" alt="Notification: Plugged in, refresh rate set to 120 Hz"> <img src="docs/screenshots/notification-battery.png" width="380" alt="Notification: On battery, refresh rate set to Dynamic (120 Hz)">
 

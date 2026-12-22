@@ -13,6 +13,20 @@ namespace PowerHz
     /// <summary>Builds the tray icon's right-click menu. Rebuilt each time it opens, so it's always current.</summary>
     internal static class TrayMenu
     {
+        /// <summary>The tray icon's menu, filled in each time it opens.</summary>
+        public static ContextMenuStrip Create(IAppHost host)
+        {
+            var menu = new ContextMenuStrip();
+            menu.Opening += (s, e) =>
+            {
+                Build(menu, host);
+                // Windows Forms cancels opening a menu that was still empty at this point: without this, the
+                // first click on the tray icon after every start did nothing
+                e.Cancel = false;
+            };
+            return menu;
+        }
+
         public static void Build(ContextMenuStrip menu, IAppHost host)
         {
             // Dispose the previous items so their handles/images don't accumulate

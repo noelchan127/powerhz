@@ -758,6 +758,51 @@ namespace PowerHz
                 Check(RateTarget.DynamicTops(mon, ds).Contains(120), "…and Dynamic (120 Hz) is still offered");
             }
 
+            // 10. Switching at once after unplugging, with the graphics driver still busy: a refusal then is tried
+            //     again before Dynamic is remembered as not available, before falling back and before any message
+            {
+                var d = Screen(true);
+                d.CurrentHz = 120; d.PhysicalHz = 120;
+                var ds = new DisplaySettings { Key = d.Key, Managed = true, PluggedInHz = 120, BatteryHz = 60, DrrKnown = true };
+                TrayApp.Store(ds, false, 120, true);
+                foreach (var why in new[] { DrrFailure.Refused, DrrFailure.Ignored, DrrFailure.Error })
+                {
+                    d.DrrOn = false;
+                    var cache = new ApplyCache(); var blocked = new HashSet<string>();
+                    var drv = new FakeDriver { D = d, Dynamic = top => why };
+                    var o = TrayApp.ApplyDisplay(d, ds, false, mon, true, false, cache, blocked, drv, early: true);
+                    Check(o.Retry && !o.Busy && o.NoticeTitle == null && !o.SettingsChanged && blocked.Count == 0 &&
+                          ds.DrrRefusedTops.Count == 0 && !ds.DrrRefused && !drv.Calls.Any(c => c.StartsWith("fixed")),
+                          $"{why} right after unplugging: nothing remembered, no fallback, tried again [{string.Join(", ", drv.Calls)}]");
+                    drv.Dynamic = top => DrrFailure.None;
+                    o = TrayApp.ApplyDisplay(d, ds, false, mon, true, true, cache, blocked, drv);
+                    Check(o.Set == "Dynamic (120 Hz)" && !o.Retry, "…and the retry turns it on");
+                }
+                d.DrrOn = false;
+                {
+                    var cache = new ApplyCache(); var blocked = new HashSet<string>();
+                    var drv = new FakeDriver { D = d, Dynamic = top => DrrFailure.Refused };
+                    TrayApp.ApplyDisplay(d, ds, false, mon, true, false, cache, blocked, drv, early: true);
+                    var o = TrayApp.ApplyDisplay(d, ds, false, mon, true, true, cache, blocked, drv);
+                    Check(ds.DrrRefusedTops.Contains(120) && o.NoticeTitle != null && d.CurrentHz == 60, "refused again on the retry: that's Windows' answer, fixed 60 Hz");
+                }
+            }
+
+            // 11. The same for a fixed rate: no warning unless the retry fails too, then exactly one
+            {
+                var d = Screen(true);
+                var ds = new DisplaySettings { Key = d.Key, Managed = true, PluggedInHz = 240, BatteryHz = 60 };
+                var drv = new FakeDriver { D = d, FixedFails = true };
+                var cache = new ApplyCache(); var blocked = new HashSet<string>();
+                var o1 = TrayApp.ApplyDisplay(d, ds, true, mon, false, false, cache, blocked, drv, early: true);
+                var o2 = TrayApp.ApplyDisplay(d, ds, true, mon, false, true, cache, blocked, drv);
+                var o3 = TrayApp.ApplyDisplay(d, ds, true, mon, false, true, cache, blocked, drv);
+                Check(o1.Retry && o1.NoticeTitle == null && o2.NoticeTitle != null && o3.NoticeTitle == null,
+                      "driver refuses a fixed rate right after plugging in: quiet at first, one warning if it keeps refusing");
+                var o4 = TrayApp.ApplyDisplay(d, ds, true, mon, false, true, new ApplyCache(), blocked, drv);
+                Check(o4.NoticeTitle != null, "…a rate chosen in the app still warns straight away");
+            }
+
             // 6. Fixed rates still switch and retry as before
             {
                 var d = Screen(true);
@@ -816,7 +861,24 @@ namespace PowerHz
                   !TrayApp.KeepPending("power status", "display change") && !TrayApp.KeepPending("resume", "power status") &&
                   TrayApp.KeepPending("display change", "power status"),
                   "a burst of power notifications doesn't push the switch back; wake still takes over");
-            Check(TrayApp.PowerWaitMs <= 500, $"switch {TrayApp.PowerWaitMs} ms after plugging in or unplugging");
+            Check(TrayApp.SwitchNow(true, "", long.MaxValue) && TrayApp.SwitchNow(true, "display change", 60000) && TrayApp.SwitchNow(true, "power status", 60000),
+                  "plugging in or unplugging switches at once, whatever else was waiting");
+            Check(!TrayApp.SwitchNow(false, "", long.MaxValue), "a battery-% update doesn't");
+            Check(!TrayApp.SwitchNow(true, "", 300), "a charger that drops out while connecting: waits to see where it settles");
+            Check(!TrayApp.SwitchNow(true, "resume", long.MaxValue), "just woken: left to the wake re-apply");
+            Check(TrayApp.ReadAC(PowerLineStatus.Online, false) && !TrayApp.ReadAC(PowerLineStatus.Offline, true) &&
+                  TrayApp.ReadAC(PowerLineStatus.Unknown, true) && !TrayApp.ReadAC(PowerLineStatus.Unknown, false),
+                  "power source reported as unknown for a moment: the last known one counts");
+            Check(TrayApp.RetryMs(0, false) == 1000 && TrayApp.RetryMs(2, false) == 5000 && TrayApp.RetryMs(3, false) == null &&
+                  TrayApp.RetryMs(0, true) == 500 && TrayApp.RetryMs(7, true) == 5000 && TrayApp.RetryMs(8, true) == null,
+                  "a refused change is tried again after 1 s, then less often, and not for ever");
+
+            DisplayInfo At(int hz, int w = 1920, bool dyn = false) => new DisplayInfo { DeviceName = "X", Width = w, Height = 1080, CurrentHz = hz, DrrOn = dyn, PhysicalHz = dyn ? 120 : 0 };
+            var shown = new TrayApp.Shown(At(60));
+            Check(shown.RateReset(At(120)) && shown.RateReset(At(60, dyn: true)) && !shown.RateReset(At(60)) && !shown.RateReset(At(165, w: 1280)),
+                  "a rate reset right after switching is noticed; a full-screen game's resolution isn't taken for one");
+
+            Check(TrayApp.PowerWaitMs <= 500, $"looks again {TrayApp.PowerWaitMs} ms after any other power notification");
 
             Check(SettingsForm.WindowsName("Windows 10 Pro", "26100") == "Windows 11 Pro" &&
                   SettingsForm.WindowsName("Windows 10 Home", "19045") == "Windows 10 Home" &&
@@ -923,6 +985,13 @@ namespace PowerHz
 
         static void MenuTests()
         {
+            using (var menu = TrayMenu.Create(new FakeHost(Laptop(), ac: true)))
+            {
+                menu.Show(0, 0);
+                Check(menu.Visible && menu.Items.Count > 5, "the very first click on the tray icon opens the menu");
+                menu.Close();
+            }
+            Check(Balloon.StructSize == (IntPtr.Size == 8 ? 976 : 956), $"notification struct size {Balloon.StructSize}");
             using (var menu = new ContextMenuStrip())
             {
                 var one = new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false);
