@@ -24,6 +24,7 @@ namespace PowerHz
         /// <summary>A fixed rate, or with dynamic: Dynamic refresh rate up to hz (the fixed rate is kept as the fallback).</summary>
         void SetRate(string key, bool forAC, int hz, bool dynamic = false);
         void SetNotifications(bool on);
+        void SetTheme(AppTheme theme);
         bool StartupEnabled { get; set; }
 
         void OpenSettings(bool about = false);

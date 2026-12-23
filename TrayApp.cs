@@ -329,6 +329,12 @@ namespace PowerHz
             else { UpdateIcon(); _form?.RefreshState(); }
         }
 
+        public void SetTheme(AppTheme theme)
+        {
+            _settings.Theme = theme;
+            Save();
+        }
+
         public void SetNotifications(bool on)
         {
             _settings.Notifications = on;

@@ -17,14 +17,39 @@ namespace PowerHz
         public static ContextMenuStrip Create(IAppHost host)
         {
             var menu = new ContextMenuStrip();
+            Look(menu, host);
             menu.Opening += (s, e) =>
             {
+                Look(menu, host);
                 Build(menu, host);
+                foreach (ToolStripItem it in menu.Items) Style(it, menu.Font.GetHeight() / 16f);
                 // Windows Forms cancels opening a menu that was still empty at this point: without this, the
                 // first click on the tray icon after every start did nothing
                 e.Cancel = false;
             };
             return menu;
+        }
+
+        /// <summary>Light or dark, read each time it opens.</summary>
+        static void Look(ContextMenuStrip menu, IAppHost host)
+        {
+            var t = Theme.For(host.Settings.Theme);
+            menu.BackColor = t.Popup;
+            menu.Renderer = new MenuRenderer(t, t.RoundPopup(menu.Handle));
+        }
+
+        // A little more room per entry than Windows Forms gives, and rounded submenus like the menu itself
+        static void Style(ToolStripItem item, float scale)
+        {
+            if (!(item is ToolStripMenuItem m)) return;
+            int v = (int)Math.Round(3 * scale);
+            m.Padding = new Padding(0, v, 0, v);
+            if (!m.HasDropDownItems) return;
+            m.DropDown.Opening += (s, e) =>
+            {
+                if (s is ToolStripDropDown d && item.Owner?.Renderer is MenuRenderer r) r.Theme.RoundPopup(d.Handle);
+            };
+            foreach (ToolStripItem it in m.DropDownItems) Style(it, scale);
         }
 
         public static void Build(ContextMenuStrip menu, IAppHost host)

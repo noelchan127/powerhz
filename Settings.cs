@@ -73,6 +73,7 @@ namespace PowerHz
 
         public bool Enabled = true;
         public bool Notifications = true;
+        public AppTheme Theme = AppTheme.System;
         public bool FirstRun = true;
         public readonly Dictionary<string, DisplaySettings> Displays =
             new Dictionary<string, DisplaySettings>(StringComparer.OrdinalIgnoreCase);
@@ -97,6 +98,8 @@ namespace PowerHz
                 s.FirstRun = false;
                 s.Enabled = ReadInt(k, "Enabled", 1) != 0;
                 s.Notifications = ReadInt(k, "Notifications", 1) != 0;
+                int theme = ReadInt(k, "Theme", 0);
+                s.Theme = theme == 1 || theme == 2 ? (AppTheme)theme : AppTheme.System;
 
                 using (var dk = k.OpenSubKey(DisplaysSub))
                 {
@@ -230,6 +233,7 @@ namespace PowerHz
             {
                 k.SetValue("Enabled", Enabled ? 1 : 0, RegistryValueKind.DWord);
                 k.SetValue("Notifications", Notifications ? 1 : 0, RegistryValueKind.DWord);
+                k.SetValue("Theme", (int)Theme, RegistryValueKind.DWord);
                 using (var dk = k.CreateSubKey(DisplaysSub))
                 {
                     foreach (var ds in Displays.Values)

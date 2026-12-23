@@ -57,7 +57,8 @@ namespace PowerHz
                 ("Power events & retries", d => EventTests()),
                 ("Robustness", d => RobustnessTests()),
                 ("Display cache", d => CacheTests()),
-                ("Tray menu", d => MenuTests()),
+                ("Colours", d => ThemeTests()),
+                ("Tray menu", d => { MenuTests(); MenuPictures(d); }),
                 ("Settings window", WindowTests),
             };
             foreach (var (name, run) in steps)
@@ -965,6 +966,7 @@ namespace PowerHz
             public void SetManaged(string key, bool on) => Settings.Get(key).Managed = on;
             public void SetRate(string key, bool forAC, int hz, bool dynamic = false) => TrayApp.Store(Settings.Get(key), forAC, hz, dynamic);
             public void SetNotifications(bool on) => Settings.Notifications = on;
+            public void SetTheme(AppTheme theme) => Settings.Theme = theme;
             public bool StartupEnabled { get; set; } = true;
             public void OpenSettings(bool about = false) { }
             public void Exit() { }
@@ -1014,14 +1016,62 @@ namespace PowerHz
             }
         }
 
+        // The menu as it appears on screen, with a submenu open
+        static void MenuPictures(string dir)
+        {
+            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
+            {
+                var host = new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false);
+                host.Settings.Theme = theme;
+                host.SetRate("internal", false, 165, dynamic: true);
+                using (var menu = TrayMenu.Create(host))
+                {
+                    menu.Show(40, 40);
+                    var sub = menu.Items.OfType<ToolStripMenuItem>().First(i => i.Text.StartsWith("On battery:"));
+                    sub.Select();
+                    sub.ShowDropDown();
+                    for (int i = 0; i < 40; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
+                    var r = Rectangle.Inflate(Rectangle.Union(menu.Bounds, sub.DropDown.Bounds), 20, 20);
+                    using (var bmp = new Bitmap(r.Width, r.Height))
+                    {
+                        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
+                        bmp.Save(Path.Combine(dir, $"menu-{theme}.png".ToLowerInvariant()), ImageFormat.Png);
+                    }
+                    Check(sub.DropDown.Visible && sub.DropDown.Renderer is MenuRenderer, $"{theme} menu: submenus drawn the same way");
+                    menu.Close();
+                }
+            }
+        }
+
+        static void ThemeTests()
+        {
+            // Text must stay readable (WCAG AA: 4.5, and 3 for shapes) whatever accent colour is chosen in Windows
+            foreach (bool dark in new[] { false, true })
+                foreach (var accent in new Color?[] { null, Color.Yellow, Color.FromArgb(40, 40, 40), Color.White, Color.FromArgb(0, 120, 212), Color.FromArgb(255, 140, 0) })
+                {
+                    var t = Theme.Make(dark, accent);
+                    var low = new List<string>();
+                    void Need(string what, Color a, Color b, double min) { if (Theme.Ratio(a, b) < min) low.Add($"{what} {Theme.Ratio(a, b):0.0}"); }
+                    Need("text on card", t.Text, t.Card, 4.5); Need("text on window", t.Text, t.Back, 4.5);
+                    Need("grey text on card", t.SubText, t.Card, 4.5); Need("grey text on window", t.SubText, t.Back, 4.5);
+                    Need("link", t.Link, t.Card, 4.5); Need("menu", t.Text, t.Popup, 4.5); Need("grey in menu", t.SubText, t.Popup, 4.5);
+                    Need("pointed at", t.PopupHoverText, t.PopupHover, 4.5); Need("drop-down", t.Text, t.Control, 4.5);
+                    Need("switch on", t.Accent, t.Card, 3); Need("switch knob", t.AccentText, t.Accent, 3); Need("switch off", t.SwitchBorder, t.Card, 3);
+                    Check(low.Count == 0, $"{(dark ? "dark" : "light")}, accent {(accent == null ? "from Windows" : accent.Value.Name)}: readable" + (low.Count > 0 ? " → " + string.Join(", ", low) : ""));
+                }
+            Check(Theme.For(AppTheme.Dark).Dark && !Theme.For(AppTheme.Light).Dark || SystemInformation.HighContrast, "Light and Dark override Windows' choice");
+        }
+
         static void WindowTests(string dir)
         {
             foreach (float scale in new[] { 1f, 1.5f })
             {
                 foreach (bool about in new[] { false, true })
+                foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
                 {
-                    var host = scale == 1f && !about ? new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false)
-                                                     : new FakeHost(Laptop(), ac: true);
+                    var host = scale == 1f ? new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false)
+                                           : new FakeHost(Laptop(), ac: true);
+                    host.Settings.Theme = theme;
                     host.SetRate("internal", false, 165, dynamic: true);   // "Dynamic (165 Hz)" shown and selected
                     long before = GC.GetTotalMemory(true);
                     using (var f = new SettingsForm(host, about, scale))
@@ -1031,7 +1081,7 @@ namespace PowerHz
                         f.ShowInTaskbar = false;
                         f.Show();
                         Application.DoEvents();
-                        string name = $"window-{(about ? "about" : "settings")}-{(host.Displays().Count == 1 ? "1display" : "4displays")}-{(int)(scale * 100)}pct.png";
+                        string name = $"window-{(about ? "about" : "settings")}-{(host.Displays().Count == 1 ? "1display" : "4displays")}-{(int)(scale * 100)}pct-{theme}.png".ToLowerInvariant();
                         using (var bmp = new Bitmap(f.Width, f.Height))
                         {
                             f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
@@ -1048,7 +1098,7 @@ namespace PowerHz
                         // Exercise the controls like a user would
                         if (!about)
                         {
-                            var combos = AllControls(f).OfType<ComboBox>().ToList();
+                            var combos = AllControls(f).OfType<ComboBox>().Where(c => !(c.Items[0] is string)).ToList();
                             var checks = AllControls(f).OfType<CheckBox>().ToList();
                             Check(combos.Count == host.Displays().Count * 2, $"{combos.Count} rate drop-downs for {host.Displays().Count} display(s)");
                             var first = combos[0];
@@ -1066,6 +1116,15 @@ namespace PowerHz
                                   $"Dynamic (165 Hz) selected, Dynamic (120 Hz) offered too ({bat.Text})");
                             f.RefreshState();
                             Check(true, "RefreshState after changes");
+                            // The colour choice applies at once, and the other page is reached with Ctrl+Tab
+                            var colours = AllControls(f).OfType<ComboBox>().First(c => c.Items[0] is string);
+                            var was = f.BackColor;
+                            colours.SelectedIndex = theme == AppTheme.Dark ? 1 : 2;
+                            Check(host.Settings.Theme != theme && f.BackColor != was, "colours change at once when chosen");
+                            colours.SelectedIndex = (int)theme;
+                            Check(f.BackColor == was, "…and back");
+                            Check(AllControls(f).Where(c => c is CheckBox || c is ComboBox).All(c => !string.IsNullOrEmpty(c.AccessibleName)),
+                                  "every switch and drop-down has a name for screen readers");
                             // Windows turns Dynamic on outside the app while the window is open: the longer status
                             // line wraps under the drop-downs instead of widening or clipping the window
                             int w0 = f.Width;
@@ -1127,21 +1186,18 @@ namespace PowerHz
             {
                 if (!c.Visible) continue;
                 var area = parent.DisplayRectangle;
-                if (parent is TabPage || parent is Form) area = new Rectangle(Point.Empty, parent.ClientSize);
+                if (parent is Page || parent is Form) area = new Rectangle(Point.Empty, parent.ClientSize);
                 bool scrolls = parent is ScrollableControl sc && sc.AutoScroll && sc.VerticalScroll.Visible;
                 if (scrolls) _log.AppendLine($"      {parent.GetType().Name} '{Trim(parent.Text)}' scrolls (content {c.Height} px, visible {area.Height} px)");
                 if (c.Right > area.Right + 1 || (!scrolls && c.Bottom > area.Bottom + 1))
                     found.Add($"{c.GetType().Name} '{Trim(c.Text)}' {c.Bounds} outside {parent.GetType().Name} {area}");
-                if ((c is Label || c is CheckBox || c is Button) && c.AutoSize)
+                if (c is Label && c.Text.Length > 0)
                 {
-                    var pref = c.GetPreferredSize(new Size(c.MaximumSize.Width > 0 ? c.MaximumSize.Width : 0, 0));
+                    var pref = c.GetPreferredSize(new Size(c.Width, 0));
                     if (pref.Width > c.Width + 1 || pref.Height > c.Height + 1)
                         found.Add($"{c.GetType().Name} '{Trim(c.Text)}' needs {pref} has {c.Size}");
                 }
-                if (c is TabControl tc)
-                    foreach (TabPage p in tc.TabPages) FindClipped(p, found);
-                else
-                    FindClipped(c, found);
+                FindClipped(c, found);
             }
         }
 

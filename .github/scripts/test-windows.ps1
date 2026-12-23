@@ -65,6 +65,7 @@ using System.Runtime.InteropServices;
 public static class W32 {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, string l, uint flags, uint ms, out IntPtr result);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 }
@@ -157,6 +158,28 @@ $h = [W32]::FindWindow([NullString]::Value, $windowTitle)
 Check ($h -ne [IntPtr]::Zero) 'settings window opened'
 Screenshot 'installed-app'
 Note ('with window open: ' + (Usage $app))
+
+# Dark mode turned on in Windows while the window is open: it follows at once
+function WindowsDark([int]$dark) {
+  Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' AppsUseLightTheme (1 - $dark) -Type DWord
+  $r = [IntPtr]::Zero
+  [W32]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [IntPtr]::Zero, 'ImmersiveColorSet', 2, 3000, [ref]$r) | Out-Null   # WM_SETTINGCHANGE
+  Start-Sleep 3
+}
+function Brightness([string]$png) {
+  $b = New-Object System.Drawing.Bitmap $png
+  $c = $b.GetPixel([int]($b.Width / 2), $b.Height - 14); $b.Dispose()   # the window's background, below the text
+  ($c.R + $c.G + $c.B) / 3
+}
+Check ((Brightness "$results\installed-app-window.png") -gt 200) 'light window while Windows uses light mode'
+WindowsDark 1
+Screenshot 'installed-app-dark'
+Check ((Brightness "$results\installed-app-dark-window.png") -lt 60) 'dark mode turned on in Windows: the open window follows'
+Note ('with window open, after changing colours: ' + (Usage $app))
+WindowsDark 0
+Screenshot 'installed-app-light-again'
+Check ((Brightness "$results\installed-app-light-again-window.png") -gt 200) '…and back to light'
+Remove-Item "$results\installed-app-light-again-*.png"
 
 [W32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
 Start-Sleep 3
