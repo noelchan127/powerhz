@@ -405,7 +405,7 @@ namespace PowerHz
                 // Otherwise look again shortly: Windows often sends 2–3 updates, the first before the new source shows
                 else Schedule("power status", PowerWaitMs);
             }
-            else if (mode == PowerModes.Resume) { _displayCache.Invalidate(); _drr.Clear(); _drrBlocked.Clear(); Schedule("resume", 4000); }
+            else if (mode == PowerModes.Resume) { _displayCache.Invalidate(); _drr.Clear(); _drrBlocked.Clear(); _signalAt = System.Diagnostics.Stopwatch.GetTimestamp(); Schedule("resume", 4000); }
         }
 
         /// <summary>
@@ -440,7 +440,7 @@ namespace PowerHz
             else if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect)
             {
                 _locked = false;
-                if (_applyOnUnlock) { _applyOnUnlock = false; Schedule("resume", UnlockWaitMs); }
+                if (_applyOnUnlock) { _applyOnUnlock = false; _signalAt = System.Diagnostics.Stopwatch.GetTimestamp(); Schedule("resume", UnlockWaitMs); }
             }
         }
 
@@ -562,6 +562,7 @@ namespace PowerHz
             var settled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool retry = false, busy = false;
             long firstDriverCall = 0;
+            NativeDisplay.TakeSteps();   // dry runs made since the last switch don't belong to this one
             if (_settings.Enabled)
             {
                 bool save = false;
@@ -675,7 +676,7 @@ namespace PowerHz
         void NoteSwitch(string reason, long? afterSignal, long driverMs, string what)
         {
             string line = $"{reason}: " + (afterSignal == null ? "" : $"started {afterSignal} ms after Windows reported it, ") +
-                          $"Windows took {driverMs} ms: {what}";
+                          $"Windows took {driverMs} ms ({NativeDisplay.TakeSteps()}): {what}";
             _switchLog.Add($"{DateTime.Now:HH:mm:ss} {line}");
             if (_switchLog.Count > 10) _switchLog.RemoveAt(0);
             _testPower?.Log("switch " + line);

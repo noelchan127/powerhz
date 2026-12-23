@@ -8,7 +8,7 @@ Windows tray app that sets the display refresh rate automatically when you plug 
 - If the graphics driver or a laptop maker's tool resets the rate just after a switch, PowerHz sets it again, once. Rates you pick in Windows later are still left alone.
 - A refusal at the moment of plugging in or unplugging no longer makes PowerHz give up on Dynamic refresh rate, or show a warning, unless Windows refuses again.
 - **Fixed:** the first click on the tray icon after every start did nothing.
-- **Fixed:** notifications showed an old icon, e.g. "60" when the rate had just been set to 120 Hz. They now show the new rate.
+- **Fixed:** notifications showed an old icon, e.g. "60" when the rate had just been set to 120 Hz. They now show the new rate, and PowerHz's own logo at the top. Windows lists PowerHz's notifications under a new entry, so if you had turned them off in Windows Settings, turn them off again there.
 - **Fixed:** a laptop that briefly reports its power source as unknown is no longer taken as plugged in.
 - **Copy system info** now lists the last switches and how long each took.
 

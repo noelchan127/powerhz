@@ -322,7 +322,7 @@ Section "Install"
   File "${BINDIR}\${EXENAME}"
   File "${BINDIR}\${EXENAME}.config"
   File "/oname=LICENSE.txt" "LICENSE"
-  Delete "$INSTDIR\app.ico"   ; installed by 1.2.2 and older, not needed (the icon is inside the exe)
+  File "app.ico"   ; the small icon on notifications: Windows wants it as a file (see NotificationIdentity)
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -381,6 +381,7 @@ Section "Uninstall"
   DeleteRegValue HKCU "${RUNKEY}" "${APPID}"
   DeleteRegValue HKCU "${APPROVEDKEY}" "${APPID}"
   DeleteRegKey   HKCU "Software\${APPID}"
+  DeleteRegKey   HKCU "Software\Classes\AppUserModelId\NoelChan.PowerHz"
   DeleteRegKey   HKCU "Software\${OLDID}"   ; settings under the old name, if they were never moved
   DeleteRegKey   HKCU "${UNINSTKEY}"
 SectionEnd

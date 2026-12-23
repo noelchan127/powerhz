@@ -47,6 +47,9 @@ namespace PowerHz
         public const string Copyright = "Copyright © 2026 Noel Chan";
         public const string License = "GNU GPL v3.0 or later";
 
+        // The name Windows files the app's notifications under (installer.nsi removes its registry key)
+        public const string NotificationId = "NoelChan.PowerHz";
+
         // Named objects shared with the installer (installer.nsi uses the same names)
         public const string MutexName = @"Local\PowerHz_SingleInstance";
 

@@ -367,7 +367,25 @@ namespace PowerHz
         const uint SetBase = SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | SDC_VIRTUAL_REFRESH_RATE_AWARE;
 
         static int Set(Config c, uint flags) =>
-            SetDisplayConfig((uint)c.Paths.Length, c.Paths, (uint)c.Modes.Length, c.Modes, SetBase | flags);
+            Timed((flags & SDC_VALIDATE) != 0 ? "check" : "set", () =>
+                SetDisplayConfig((uint)c.Paths.Length, c.Paths, (uint)c.Modes.Length, c.Modes, SetBase | flags));
+
+        // How long Windows took for each request of the switch in progress, for "Copy system info"
+        static readonly List<string> _steps = new List<string>();
+
+        static int Timed(string what, Func<int> request)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int r = request();
+            lock (_steps) if (_steps.Count < 20) _steps.Add($"{what} {sw.ElapsedMilliseconds}");
+            return r;
+        }
+
+        /// <summary>The requests since the last call, e.g. "check 2, set 1650" (ms).</summary>
+        internal static string TakeSteps()
+        {
+            lock (_steps) { string s = string.Join(", ", _steps); _steps.Clear(); return s; }
+        }
 
         // What the app did with Dynamic refresh rate, for "Copy system info" (and the CI test log).
         // Windows documents DRR only briefly, so this is how a problem on a real laptop can be understood.
@@ -775,9 +793,9 @@ namespace PowerHz
             dm.dmDisplayFrequency = hz;
             dm.dmFields = DM_DISPLAYFREQUENCY;
 
-            int test = ChangeDisplaySettingsEx(deviceName, ref dm, IntPtr.Zero, CDS_TEST, IntPtr.Zero);
+            int test = Timed("check", () => ChangeDisplaySettingsEx(deviceName, ref dm, IntPtr.Zero, CDS_TEST, IntPtr.Zero));
             if (test != 0) return Describe(test);
-            int r = ChangeDisplaySettingsEx(deviceName, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+            int r = Timed("set", () => ChangeDisplaySettingsEx(deviceName, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero));
             return r == 0 ? null : Describe(r);
         }
 

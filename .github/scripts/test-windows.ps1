@@ -125,7 +125,7 @@ Check ((Install $setup) -eq 0) 'installer exit code 0'
 foreach ($f in $exeName, "$exeName.config", 'LICENSE.txt', 'Uninstall.exe') {
   Check (Test-Path (Join-Path $installDir $f)) "installed $f"
 }
-Check (-not (Test-Path (Join-Path $installDir 'app.ico'))) 'no unused loose icon file installed'
+Check (Test-Path (Join-Path $installDir 'app.ico')) 'icon file for notifications installed'
 $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'PowerHz.lnk'
 Check (Test-Path $lnk) 'Start Menu shortcut created'
 $u = Get-ItemProperty $uninstKey -ErrorAction SilentlyContinue
@@ -140,6 +140,9 @@ $procs = AppProcs
 Check ($procs.Count -eq 1) "app is running ($($procs.Count) process)"
 $app = $procs[0]
 Note ('idle in tray: ' + (Usage $app))
+$idKey = 'HKCU:\Software\Classes\AppUserModelId\NoelChan.PowerHz'
+$idv = Get-ItemProperty $idKey -ErrorAction SilentlyContinue
+Check ($idv.DisplayName -eq 'PowerHz' -and $idv.IconUri -eq (Join-Path $installDir 'app.ico')) "notifications have their own name and icon ($($idv.IconUri))"
 $cpu0 = $app.TotalProcessorTime; Start-Sleep 20; $app.Refresh()
 $cpuMs = ($app.TotalProcessorTime - $cpu0).TotalMilliseconds
 Note ("CPU over 20 s idle: {0:N0} ms" -f $cpuMs)
@@ -369,7 +372,7 @@ Check ((RunValue) -eq "`"$(Join-Path $otherDir $exeName)`" --background") 'start
 Start-Process (Join-Path $otherDir 'Uninstall.exe') -ArgumentList '/S' -Wait
 for ($i = 0; $i -lt 60 -and (Test-Path $uninstKey); $i++) { Start-Sleep -Milliseconds 500 }
 Start-Sleep 1
-Check (-not (Test-Path $otherDir) -and -not (Test-Path $settingsKey) -and $null -eq (RunValue)) 'uninstall from the new folder leaves nothing behind'
+Check (-not (Test-Path $otherDir) -and -not (Test-Path $settingsKey) -and $null -eq (RunValue) -and -not (Test-Path $idKey)) 'uninstall from the new folder leaves nothing behind'
 
 # ------------------------------------------------------------------ result
 Check (-not (Test-Path $errorLog)) 'no errors logged by the app'
