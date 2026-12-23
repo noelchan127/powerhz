@@ -85,12 +85,12 @@ Click the icon to show the quick menu:
 - **Start with Windows**, **Show notifications**, **About**, **Exit**
 
 **Start with Windows** follows Windows' own switch too: if you turn the app off in Task Manager → Startup apps
-(or Settings → Apps → Startup), it shows as off here, and ticking it here turns it back on. The installer
+(or Settings → Apps → Startup), it shows as off here, and switching it on here turns it back on. The installer
 follows it too: upgrading keeps it off, and ticking the option in the installer turns it back on.
 
 ### Settings window
 Open it from **Settings…** in the tray menu, or from the Start Menu. Each connected display has its own
-section: tick **Switch this display automatically** and choose its plugged-in and battery rates. A new
+card: switch it on and choose its plugged-in and battery rates. A new
 monitor appears as soon as it's connected, and the rate lists update if you change resolution.
 
 Changes apply immediately, and only to the display and power state you changed: a rate you picked in
@@ -111,6 +111,9 @@ last connected to, and are named (1) and (2) in port order: plugging in a second
 first one's settings, but if you swap their cables, they swap settings. A monitor that briefly disconnects (a dock reconnecting, switching inputs, a
 graphics driver update) is set back to its rate when it returns.
 
+The window and the tray menu follow Windows' light or dark mode; **Colours** in the window can set either one
+permanently.
+
 The **About** tab shows the version, copyright and licence (it opens the copy installed with the app), and
 links to the latest release, the source code, issues and the private security reporting form. The app itself never connects
 to the internet, so it doesn't check for updates automatically: to update, download the latest installer and
@@ -122,7 +125,7 @@ When the power source changes it switches the rate straight away and, if notific
 
 <img src="docs/screenshots/notification-plugged-in.png" width="380" alt="Notification: Plugged in, refresh rate set to 120 Hz"> <img src="docs/screenshots/notification-battery.png" width="380" alt="Notification: On battery, refresh rate set to Dynamic (120 Hz)">
 
-It's lightweight and uses very few resources: under 5 MB of memory in the tray, and no CPU while idle,
+It's lightweight and uses very few resources: about 6 MB of memory in the tray, and no CPU while idle,
 because it sleeps until the power source or display setup changes. Reacting to a change takes the app
 around 10 ms. The settings window is only created when you open it and is freed again when you close it.
 

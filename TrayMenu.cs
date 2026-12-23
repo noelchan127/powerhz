@@ -22,7 +22,10 @@ namespace PowerHz
             {
                 Look(menu, host);
                 Build(menu, host);
-                foreach (ToolStripItem it in menu.Items) Style(it, menu.Font.GetHeight() / 16f);
+                float scale = menu.Font.GetHeight() / 16f;   // 1 at 100% scaling
+                int v = (int)Math.Round(4 * scale);
+                menu.Padding = new Padding(menu.Padding.Left, v, menu.Padding.Right, v);
+                foreach (ToolStripItem it in menu.Items) Style(it, menu, scale);
                 // Windows Forms cancels opening a menu that was still empty at this point: without this, the
                 // first click on the tray icon after every start did nothing
                 e.Cancel = false;
@@ -39,17 +42,19 @@ namespace PowerHz
         }
 
         // A little more room per entry than Windows Forms gives, and rounded submenus like the menu itself
-        static void Style(ToolStripItem item, float scale)
+        static void Style(ToolStripItem item, ContextMenuStrip menu, float scale)
         {
             if (!(item is ToolStripMenuItem m)) return;
             int v = (int)Math.Round(3 * scale);
             m.Padding = new Padding(0, v, 0, v);
             if (!m.HasDropDownItems) return;
+            m.DropDown.Font = menu.Font;   // not bold like the entry it belongs to
+            m.DropDown.Padding = menu.Padding;
             m.DropDown.Opening += (s, e) =>
             {
                 if (s is ToolStripDropDown d && item.Owner?.Renderer is MenuRenderer r) r.Theme.RoundPopup(d.Handle);
             };
-            foreach (ToolStripItem it in m.DropDownItems) Style(it, scale);
+            foreach (ToolStripItem it in m.DropDownItems) Style(it, menu, scale);
         }
 
         public static void Build(ContextMenuStrip menu, IAppHost host)

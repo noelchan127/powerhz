@@ -119,7 +119,7 @@ namespace PowerHz
             _s = s;
             int widest = 0;
             foreach (var it in Items) widest = Math.Max(widest, TextRenderer.MeasureText(it.ToString(), Font).Width);
-            int item = (int)(26 * s), width = Math.Max((int)(150 * s), widest + (int)(48 * s));
+            int item = (int)(26 * s), width = Math.Max((int)(168 * s), widest + (int)(48 * s));
             if (ItemHeight != item) ItemHeight = item;
             if (Width != width) Width = width;
             if (DropDownWidth != width) DropDownWidth = width;

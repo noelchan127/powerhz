@@ -262,7 +262,8 @@ namespace PowerHz
         {
             // The standard drawing ignores the colour of a disabled item, so draw it here
             var c = Hot(e.Item) ? _t.PopupHoverText : e.Item.Enabled ? _t.Text : _t.SubText;
-            TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, c, e.TextFormat);
+            var r = new Rectangle(e.TextRectangle.X, 0, e.TextRectangle.Width, e.Item.Height);   // level with the tick and arrow
+            TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, r, c, (e.TextFormat & ~TextFormatFlags.Bottom) | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
 
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) =>

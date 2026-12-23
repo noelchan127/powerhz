@@ -1153,19 +1153,34 @@ namespace PowerHz
             var readme = new FakeHost(new List<DisplayInfo> { l[0], l[3] }, ac: false);
             foreach (var ds in readme.Settings.Displays.Values) { ds.Managed = true; ds.BatteryHz = 60; }
             readme.SetRate("internal", false, 120, dynamic: true);
-            using (var f = new SettingsForm(readme))
+            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
             {
-                f.StartPosition = FormStartPosition.Manual;
-                f.Location = new Point(-20000, -20000);
-                f.ShowInTaskbar = false;
-                f.Show();
-                Application.DoEvents();
-                using (var bmp = new Bitmap(f.Width, f.Height))
+                readme.Settings.Theme = theme;
+                using (var f = new SettingsForm(readme))
                 {
-                    f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
-                    bmp.Save(Path.Combine(dir, "readme-2displays.png"), ImageFormat.Png);
+                    f.StartPosition = FormStartPosition.Manual;
+                    f.Location = new Point(20, 0);
+                    f.TopMost = true;
+                    f.Show();
+                    // From the screen, so the title bar and an open list are as the user sees them
+                    void Picture(string name)
+                    {
+                        for (int i = 0; i < 30; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
+                        using (var bmp = new Bitmap(f.Width, f.Height))
+                        {
+                            using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(f.Location, Point.Empty, f.Size);
+                            bmp.Save(Path.Combine(dir, $"{name}-{theme}.png".ToLowerInvariant()), ImageFormat.Png);
+                        }
+                    }
+                    Picture("readme-2displays");
+                    var list = AllControls(f).OfType<ComboBox>().First();
+                    list.Focus();
+                    list.DroppedDown = true;
+                    Picture("open-list");
+                    Check(list.DroppedDown, $"{theme}: drop-down list opens");
+                    list.DroppedDown = false;
+                    f.Close();
                 }
-                f.Close();
             }
         }
 
