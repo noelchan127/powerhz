@@ -2,7 +2,7 @@
 
 *Formerly Refresh Rate Switcher. Installing PowerHz over it replaces it and keeps your settings.*
 
-<p align="center"><img src="docs/screenshots/settings-window-plugged-in.png" width="420" alt="Settings window with the built-in display set to 120 Hz plugged in and Dynamic (120 Hz) on battery"></p>
+<p align="center"><img src="docs/screenshots/settings-light-dark.png" width="800" alt="Settings window in light and dark mode, with the built-in display set to 120 Hz plugged in and Dynamic (120 Hz) on battery"></p>
 
 ## About
 High refresh rate laptop screens look smooth but use more battery, and Windows doesn't change the
@@ -111,15 +111,16 @@ last connected to, and are named (1) and (2) in port order: plugging in a second
 first one's settings, but if you swap their cables, they swap settings. A monitor that briefly disconnects (a dock reconnecting, switching inputs, a
 graphics driver update) is set back to its rate when it returns.
 
-The window and the tray menu follow Windows' light or dark mode; **Colours** in the window can set either one
-permanently.
+The window and the tray menu follow Windows' light or dark mode, accent colour and contrast themes; **Colours**
+in the window can keep them light or dark whatever Windows uses. The window also follows Windows' text size
+(Settings → Accessibility → Text size).
 
 The **About** tab shows the version, copyright and licence (it opens the copy installed with the app), and
 links to the latest release, the source code, issues and the private security reporting form. The app itself never connects
 to the internet, so it doesn't check for updates automatically: to update, download the latest installer and
 run it. **Copy system info** copies your display details, and how long the last switches took, to paste into a report.
 
-<p align="center"><img src="docs/screenshots/about.png" width="380" alt="About tab: version 1.3.0, copyright Noel Chan, licence, update, source code and problem-report links, and Copy system info"></p>
+<p align="center"><img src="docs/screenshots/about.png" width="380" alt="About tab: version 1.4.0, copyright Noel Chan, licence, update, source code and problem-report links, and Copy system info"></p>
 
 When the power source changes it asks Windows for the new rate straight away and, if notifications are
 on, tells you. How long the screen then takes is up to Windows and the graphics driver, often a second or two:
@@ -170,7 +171,10 @@ Settings → System → Display → Advanced display, and PowerHz turns it on or
 - Displays set to **Duplicate** share one refresh rate, so they appear as a single entry.
 - If you change a display's rate yourself in Windows Settings, the app leaves it until the next time you
   plug in or unplug, the PC wakes from sleep (some drivers reset the rate on wake, so it's set again then),
-  the monitor is reconnected, or you change that display's rates in the app.
+  the monitor is reconnected, or you change that display's rates in the app. Only in the first few seconds after
+  a switch is another rate set back, once: that's usually a driver or vendor tool reacting to the charger.
+- On laptops where Windows turns HDR off on battery, plugging in or unplugging changes the screen twice (HDR and
+  the refresh rate), so it can take a few seconds. Dynamic on battery avoids the second change.
 - Only progressive (non-interlaced) refresh rates are offered.
 
 ## Build from source

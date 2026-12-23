@@ -21,12 +21,16 @@ Read this first, whichever AI tool you are (Claude, Codex, Gemini, etc.). `CLAUD
 2. Building needs Windows, so rely on CI; an agent's Linux shell can't build or run it.
 3. **Don't change the version** for ordinary changes. Note them in `.github/release-notes.md` for the next release.
 
+## README pictures
+Retake them when the window, menu or notifications change (the About picture shows the version). The set in `docs/screenshots` was made in CI on a `test/**` branch that is never merged: a 2880×1800 virtual monitor made the main one, 200% scaling set live with `DisplayConfigSetDeviceInfo` (type -4), and the real `SettingsForm`, `TrayMenu` and `Balloon` shown with the self-test's `FakeHost`. Corners were rounded afterwards, as CI machines don't draw them. For notifications: turn off Do Not Disturb first (Win+N, Space) and have no full-screen window open.
+
 ## Releasing (only when the owner explicitly says so)
 1. Bump the version in `PowerHz.csproj` (`<Version>`) and `installer.nsi` (`!define VERSION`); CI fails if they differ. Update `.github/release-notes.md`.
 2. Merge to `main`.
 3. Run the "Build and release" workflow by hand (`workflow_dispatch`, input `version`), e.g. `gh api -X POST repos/noelchan127/powerhz/actions/workflows/release.yml/dispatches -f ref=main -f inputs[version]=1.2.5`. It creates tag `v<version>` and the release with the installer, checksums and build provenance.
 4. Agent sessions can't push tags or use the releases API; the workflow does both.
-5. Check the run succeeded and the release has its files, then tell the owner.
+5. Check the run succeeded and the release has its files.
+6. Update the PowerHz card and pictures on the home page (repo `noelchan127/noelchan127.github.io`, see its `AGENTS.md`) if the look or description changed, then tell the owner.
 
 ## Gotchas
 - Use `gh api` (REST) rather than GraphQL `gh` commands, which may be blocked in agent sessions.
