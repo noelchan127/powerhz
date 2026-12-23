@@ -121,6 +121,7 @@ namespace PowerHz
             SystemEvents.SessionSwitch += OnSessionSwitch;
 
             _lastAC = OnAC;
+            if (_testPower == null) _notice = new PowerSourceNotice(OnPowerSourceNotice);
             Apply("startup");
             if (firstRun) _settings.Save();
 
@@ -134,7 +135,23 @@ namespace PowerHz
         public Settings Settings => _settings;
 
         public bool OnAC => _testPower != null ? _testPower.OnAC
+                          : _noticeAt != 0 && Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _noticeAt) < NoticeMs ? _noticeAC
                           : ReadAC(SystemInformation.PowerStatus.PowerLineStatus, _lastAC);
+
+        // Windows' direct notice of a new power source. It says what the source is, and the general power status
+        // can lag behind it, so the notice counts for a moment (NoticeMs) and the status after that.
+        readonly PowerSourceNotice _notice;
+        bool _noticeAC;
+        long _noticeAt;          // Stopwatch time (0 = none yet)
+        internal const int NoticeMs = 2000;
+
+        void OnPowerSourceNotice(bool ac)
+        {
+            if (ac == _lastAC && _noticeAt == 0) return;   // the current source, told on registering
+            _noticeAC = ac;
+            _noticeAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            HandlePowerEvent(PowerModes.StatusChange, "notice");
+        }
 
         /// <summary>
         /// "Unknown" keeps the last known source: plugged in for a desktop without a battery, but a laptop that
@@ -389,7 +406,10 @@ namespace PowerHz
             if (_testPower == null) HandlePowerEvent(e.Mode);
         }
 
-        void HandlePowerEvent(PowerModes mode)
+        string _signalBy = "";   // which of Windows' messages came first, for the switch log
+
+        /// <param name="by">"notice" (PowerSourceNotice) or "status" (the general power message).</param>
+        void HandlePowerEvent(PowerModes mode, string by = "status")
         {
             // StatusChange fires for AC/DC changes and also battery % changes: Apply() checks which.
             // Resume: some drivers reset the mode after sleep, so re-apply after a short delay.
@@ -397,7 +417,7 @@ namespace PowerHz
             {
                 long now = System.Diagnostics.Stopwatch.GetTimestamp();
                 bool changed = OnAC != _lastAC;
-                if (changed && _signalAt == 0) _signalAt = now;
+                if (changed && _signalAt == 0) { _signalAt = now; _signalBy = by; }
                 // Plugged in or unplugged: switch straight away. Posted, because Windows is waiting for this
                 // event to be handled, and changing the display sends messages of its own.
                 if (SwitchNow(changed, _pendingReason, _lastSwitch == 0 ? long.MaxValue : Ms(now - _lastSwitch)))
@@ -675,7 +695,7 @@ namespace PowerHz
 
         void NoteSwitch(string reason, long? afterSignal, long driverMs, string what)
         {
-            string line = $"{reason}: " + (afterSignal == null ? "" : $"started {afterSignal} ms after Windows reported it, ") +
+            string line = $"{reason}: " + (afterSignal == null ? "" : $"started {afterSignal} ms after Windows reported it{(reason == "power change" ? $" ({_signalBy})" : "")}, ") +
                           $"Windows took {driverMs} ms ({NativeDisplay.TakeSteps()}): {what}";
             _switchLog.Add($"{DateTime.Now:HH:mm:ss} {line}");
             if (_switchLog.Count > 10) _switchLog.RemoveAt(0);
@@ -828,6 +848,7 @@ namespace PowerHz
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             SystemEvents.SessionSwitch -= OnSessionSwitch;
+            _notice?.Dispose();
             _form?.Close();
             _debounce.Dispose();
             _showWait.Unregister(null);
@@ -979,6 +1000,55 @@ namespace PowerHz
         }
 
         public void Dispose() => _watch.Dispose();
+    }
+
+    /// <summary>
+    /// Asks Windows to report a change of power source directly. The general power message (used as well) also
+    /// comes for every battery-% change. Being early matters: with "turn off HDR on battery", Windows changes the
+    /// screen itself at this moment, and whichever asks second waits for the other (about 1.7 s on a laptop).
+    /// </summary>
+    internal sealed class PowerSourceNotice : NativeWindow, IDisposable
+    {
+        [DllImport("user32.dll", SetLastError = true)] static extern IntPtr RegisterPowerSettingNotification(IntPtr window, ref Guid setting, int flags);
+        [DllImport("user32.dll")] static extern bool UnregisterPowerSettingNotification(IntPtr handle);
+
+        static Guid _source = new Guid("5D3E9A59-E9D5-4B00-A6BD-FF34FF516548");   // GUID_ACDC_POWER_SOURCE
+        readonly Action<bool> _changed;
+        IntPtr _registration;
+
+        public PowerSourceNotice(Action<bool> changed)
+        {
+            _changed = changed;
+            try
+            {
+                CreateHandle(new CreateParams { Caption = "PowerHz power source" });   // never shown
+                _registration = RegisterPowerSettingNotification(Handle, ref _source, 0);
+            }
+            catch (Exception ex) { Program.LogError(ex); }   // the general message still works
+        }
+
+        public bool Registered => _registration != IntPtr.Zero;
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_POWERBROADCAST = 0x218, PBT_POWERSETTINGCHANGE = 0x8013;
+            if (m.Msg == WM_POWERBROADCAST && (int)m.WParam == PBT_POWERSETTINGCHANGE && m.LParam != IntPtr.Zero)
+            {
+                // POWERBROADCAST_SETTING: GUID, data length, data (0 = mains, 1 = battery, 2 = UPS)
+                if ((Guid)Marshal.PtrToStructure(m.LParam, typeof(Guid)) == _source && Marshal.ReadInt32(m.LParam, 16) >= 4)
+                    try { _changed(Marshal.ReadInt32(m.LParam, 20) == 0); } catch (Exception ex) { Program.LogError(ex); }
+                m.Result = (IntPtr)1;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        public void Dispose()
+        {
+            if (_registration != IntPtr.Zero) UnregisterPowerSettingNotification(_registration);
+            _registration = IntPtr.Zero;
+            DestroyHandle();
+        }
     }
 
     /// <summary>

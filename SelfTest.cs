@@ -879,6 +879,14 @@ namespace PowerHz
             Check(shown.RateReset(At(120)) && shown.RateReset(At(60, dyn: true)) && !shown.RateReset(At(60)) && !shown.RateReset(At(165, w: 1280)),
                   "a rate reset right after switching is noticed; a full-screen game's resolution isn't taken for one");
 
+            bool? told = null;
+            using (var notice = new PowerSourceNotice(ac => told = ac))
+            {
+                for (int i = 0; i < 100 && told == null; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
+                Check(notice.Registered && told == (SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Offline),
+                      $"Windows reports the power source directly ({(told == null ? "nothing received" : told.Value ? "mains" : "battery")})");
+            }
+
             Check(TrayApp.PowerWaitMs <= 500, $"looks again {TrayApp.PowerWaitMs} ms after any other power notification");
 
             Check(SettingsForm.WindowsName("Windows 10 Pro", "26100") == "Windows 11 Pro" &&
