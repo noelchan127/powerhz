@@ -333,8 +333,11 @@ FunctionEnd
   ${If} $0 P<> 0
     ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
     ${If} $1 P<> 0
-      ${IPersistFile::Load} $1 '("${LNK}",${STGM_READWRITE})'
-      ${IUnknown::QueryInterface} $0 '("${IID_IPropertyStore}",.r2)'
+      StrCpy $2 0
+      ${IPersistFile::Load} $1 '("${LNK}",${STGM_READWRITE}).r3'
+      ${If} $3 = 0   ; not opened: saving would replace the shortcut with an empty one
+        ${IUnknown::QueryInterface} $0 '("${IID_IPropertyStore}",.r2)'
+      ${EndIf}
       ${If} $2 P<> 0
         System::Call 'oleaut32::SysAllocString(w "${ID}")p.r3'
         System::Call '*${SYSSTRUCT_PROPERTYKEY}(${PKEY_AppUserModel_ID})p.r4'

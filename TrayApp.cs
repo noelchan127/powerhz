@@ -51,6 +51,7 @@ namespace PowerHz
         // resets the rate moments later is corrected once (see Settle).
         readonly Dictionary<string, Shown> _settled = new Dictionary<string, Shown>(StringComparer.OrdinalIgnoreCase);
         long _settledAt;
+        readonly HashSet<string> _corrected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // already set again once
 
         // Signalled by a second launch (e.g. Start Menu shortcut) to open this instance's window
         public const string ShowMenuEventName = @"Local\PowerHz_ShowMenu";
@@ -451,7 +452,7 @@ namespace PowerHz
             if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.ConsoleDisconnect) _locked = true;
             else if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect)
             {
-                _locked = false;
+                _locked = _asleep = false;   // in use again, even if Windows never reported waking
                 if (_applyOnUnlock) { _applyOnUnlock = false; _signalAt = System.Diagnostics.Stopwatch.GetTimestamp(); Schedule("resume", UnlockWaitMs); }
             }
         }
@@ -567,7 +568,7 @@ namespace PowerHz
             bool early = reason == "power change" || reason == "resume" || reason == "startup";
             if (FullApply(reason)) _announceOwed = false;
             var reset = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (FullApply(reason)) _settled.Clear();
+            if (FullApply(reason)) { _settled.Clear(); _corrected.Clear(); }
             else reset = Settle(displays, _changedAt != 0 ? _changedAt : started);
             _changedAt = 0;
 
@@ -600,9 +601,10 @@ namespace PowerHz
                     var rates = Rates(d);
                     bool drr = ds.Dynamic(ac) && DrrSupported(d);
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    DisplayOutcome o;
                     NativeDisplay.TimeSteps = true;
-                    var o = ApplyDisplay(d, ds, ac, rates, drr, displayChange, _cache, _drrBlocked, _driver, early || reset.Contains(d.Key));
-                    NativeDisplay.TimeSteps = false;
+                    try { o = ApplyDisplay(d, ds, ac, rates, drr, displayChange, _cache, _drrBlocked, _driver, early || reset.Contains(d.Key)); }
+                    finally { NativeDisplay.TimeSteps = false; }
                     if (o.DriverCalled)
                     {
                         if (firstDriverCall == 0) firstDriverCall = t0;
@@ -611,7 +613,7 @@ namespace PowerHz
                     }
                     retry |= o.Retry;
                     // Noted now, not after the other displays (each can take seconds): it may be reset meanwhile
-                    if ((early || (reason == "retry" && o.DriverCalled)) && !o.Retry && o.NoticeTitle == null)
+                    if ((early || (reason == "retry" && o.DriverCalled)) && !_corrected.Contains(d.Key) && !o.Retry && o.NoticeTitle == null)
                         try
                         {
                             var now = o.DriverCalled ? Displays().FirstOrDefault(x => x.Key == d.Key) : d;
@@ -693,13 +695,16 @@ namespace PowerHz
         {
             var reset = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (_settled.Count == 0) return reset;
-            if (Ms(changedAt - _settledAt) > SettleMs) { _settled.Clear(); return reset; }
+            // The second part: a run of changes can hold this pass back, and the last one may be the user's choice
+            if (Ms(changedAt - _settledAt) > SettleMs ||
+                Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _settledAt) > SettleMs + DisplayWaitMs + 500) { _settled.Clear(); return reset; }
             foreach (var d in displays)
             {
                 if (!_settled.TryGetValue(d.Key, out var was) || !was.RateReset(d)) continue;
                 _settled.Remove(d.Key);
                 _cache.Forget(d.Key);
                 reset.Add(d.Key);
+                _corrected.Add(d.Key);
                 _testPower?.Log($"{d.Key} was changed right after switching: set again");
             }
             return reset;

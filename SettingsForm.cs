@@ -94,12 +94,7 @@ namespace PowerHz
             _startup.CheckedChanged += (s, e) =>
             {
                 if (_loading) return;
-                try { _host.StartupEnabled = _startup.Checked; }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(this, "Couldn't change the startup setting:\n" + ex.Message, AppInfo.Name,
-                                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
+                _host.StartupEnabled = _startup.Checked;   // reports a failure itself
                 RefreshState();
             };
             _notify = new Switch("Show notifications when the rate changes");
@@ -222,7 +217,9 @@ namespace PowerHz
                 e.Category != UserPreferenceCategory.VisualStyle && e.Category != UserPreferenceCategory.Accessibility) return;
             if (IsDisposed) return;
             ApplyTheme();
+            int bottom = Bottom;
             FitPages();   // Windows' text size may have changed
+            KeepOnScreen(bottom);
         }
 
         void ApplyTheme()
@@ -375,12 +372,16 @@ namespace PowerHz
             int bottom = Bottom;
             FitPages();   // a longer status line wraps; nothing moves if the size is the same
             ResumeLayout(true);
-            // Grown (a display switched on or plugged in): move up rather than off the bottom of the screen
-            if (Bottom > bottom && WindowState == FormWindowState.Normal)
-            {
-                var area = Screen.FromControl(this).WorkingArea;
-                if (bottom <= area.Bottom && Bottom > area.Bottom) Top = Math.Max(area.Top, area.Bottom - Height);
-            }
+            KeepOnScreen(bottom);
+        }
+
+        // Grown (a display switched on or plugged in, larger text): moved rather than left hanging off the screen
+        void KeepOnScreen(int bottomBefore)
+        {
+            if (Bottom <= bottomBefore || WindowState != FormWindowState.Normal) return;
+            var area = Screen.FromControl(this).WorkingArea;
+            if (bottomBefore <= area.Bottom && Bottom > area.Bottom) Top = Math.Max(area.Top, area.Bottom - Height);
+            if (Right > area.Right && Left > area.Left) Left = Math.Max(area.Left, area.Right - Width);
         }
 
         /// <summary>For --selftest: as if moved to a monitor with another scaling.</summary>
