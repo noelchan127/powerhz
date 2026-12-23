@@ -293,12 +293,23 @@ namespace PowerHz
             TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, r, c, (e.TextFormat & ~TextFormatFlags.Bottom) | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
 
-        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) =>
-            PowerHz.Theme.Glyph(e.Graphics, 'x', e.ImageRectangle, Hot(e.Item) ? _t.PopupHoverText : _t.Text, Scale(e.ToolStrip));
+        // Windows Forms doesn't widen the main menu's margins with high scaling (its submenus' it does): keep the
+        // tick and the arrow a little way in from the edges
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            float s = Scale(e.ToolStrip);
+            RectangleF r = e.ImageRectangle;
+            r.X = Math.Max(r.X, 10 * s - r.Width / 2);
+            PowerHz.Theme.Glyph(e.Graphics, 'x', r, Hot(e.Item) ? _t.PopupHoverText : _t.Text, s);
+        }
 
-        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) =>
-            PowerHz.Theme.Glyph(e.Graphics, '>', e.ArrowRectangle, e.Item != null && Hot(e.Item) ? _t.PopupHoverText : _t.SubText,
-                        e.Item?.Owner == null ? 1 : Scale(e.Item.Owner));
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+        {
+            float s = e.Item?.Owner == null ? 1 : Scale(e.Item.Owner);
+            RectangleF r = e.ArrowRectangle;
+            if (e.Item != null) r.X = Math.Min(r.X, e.Item.Width - 11 * s - r.Width / 2);
+            PowerHz.Theme.Glyph(e.Graphics, '>', r, e.Item != null && Hot(e.Item) ? _t.PopupHoverText : _t.SubText, s);
+        }
 
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
         {
