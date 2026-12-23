@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -25,6 +26,7 @@ namespace PowerHz
     {
         Theme _t;
         float _s = 1;
+        (float, Font) _fitted;
         bool _hot;
 
         public Switch(string name)
@@ -39,6 +41,8 @@ namespace PowerHz
 
         public void Fit(float s)
         {
+            if (_fitted == (s, Font)) return;
+            _fitted = (s, Font);
             _s = s;
             int text = Math.Max(TextRenderer.MeasureText("Off", Font).Width, TextRenderer.MeasureText("On", Font).Width);
             Size = new Size(text + (int)(50 * s), (int)(28 * s));
@@ -75,6 +79,7 @@ namespace PowerHz
     {
         Theme _t;
         float _s = 1;
+        (float, Font) _fitted;
         bool _hot;
 
         public DropDown(string name)
@@ -116,6 +121,8 @@ namespace PowerHz
 
         public void Fit(float s)
         {
+            if (_fitted == (s, Font)) return;   // the entries never change after this (a new list gets a new control)
+            _fitted = (s, Font);
             _s = s;
             int widest = 0;
             foreach (var it in Items) widest = Math.Max(widest, TextRenderer.MeasureText(it.ToString(), Font).Width);
@@ -133,11 +140,18 @@ namespace PowerHz
         protected override void OnSelectedIndexChanged(EventArgs e) { base.OnSelectedIndexChanged(e); Invalidate(); }
         protected override void OnDropDownClosed(EventArgs e) { base.OnDropDownClosed(e); Invalidate(); }
 
-        // Scrolling the window with the pointer over a closed list must not change the rate
-        protected override void OnMouseWheel(MouseEventArgs e)
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+        // The mouse wheel over a closed list scrolls the window; it must not change the rate
+        protected override void WndProc(ref Message m)
         {
-            if (!DroppedDown && e is HandledMouseEventArgs h) h.Handled = true;
-            base.OnMouseWheel(e);
+            const int WM_MOUSEWHEEL = 0x20A;
+            if (m.Msg == WM_MOUSEWHEEL && !DroppedDown && Parent != null)
+            {
+                SendMessage(Parent.Handle, m.Msg, m.WParam, m.LParam);
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -184,7 +198,7 @@ namespace PowerHz
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
 
         public void SetTheme(Theme t) { _t = t; BackColor = t.Card; Invalidate(); }
-        public void Fit(float s) { _s = s; Size = new Size((int)(116 * s), (int)(32 * s)); Invalidate(); }
+        public void Fit(float s) { if (_s == s && Width == (int)(116 * s)) return; _s = s; Size = new Size((int)(116 * s), (int)(32 * s)); Invalidate(); }
 
         protected override void OnMouseEnter(EventArgs e) { _hot = true; base.OnMouseEnter(e); Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { _hot = false; base.OnMouseLeave(e); Invalidate(); }
@@ -208,6 +222,7 @@ namespace PowerHz
     {
         Theme _t;
         float _s = 1;
+        (float, Font) _fitted;
         bool _hot;
 
         public PageTab(string text)
@@ -218,7 +233,7 @@ namespace PowerHz
         }
 
         public void SetTheme(Theme t) { _t = t; BackColor = t.Back; Invalidate(); }
-        public void Fit(float s) { _s = s; Size = new Size(TextRenderer.MeasureText(Text, Font).Width + (int)(16 * s), (int)(38 * s)); Invalidate(); }
+        public void Fit(float s) { if (_fitted == (s, Font)) return; _fitted = (s, Font); _s = s; Size = new Size(TextRenderer.MeasureText(Text, Font).Width + (int)(16 * s), (int)(38 * s)); Invalidate(); }
 
         protected override void OnMouseEnter(EventArgs e) { _hot = true; base.OnMouseEnter(e); Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { _hot = false; base.OnMouseLeave(e); Invalidate(); }
@@ -251,6 +266,7 @@ namespace PowerHz
         public bool Strong, Large;
         public bool Line = true;  // a line above it, unless it's the first
         public bool Tight;        // close to the row above: a list of links
+        public bool Hidden;       // takes no room (the rates of a display that isn't switched)
     }
 
     internal sealed class CardFonts : IDisposable
@@ -327,12 +343,23 @@ namespace PowerHz
         /// <summary>Places the rows for this width and sets the height.</summary>
         public void Arrange(int width, float s, CardFonts fonts)
         {
-            _s = s;
             int S(float v) => (int)Math.Round(v * s);
             int pad = S(16), y = 0;
+            var before = _lines.ToList();
+            bool rescaled = _s != s;
+            _s = s;
             _lines.Clear();
             foreach (var r in Rows)
             {
+                foreach (var c in new[] { r.Title, r.Sub, r.Right }) if (c != null) c.Visible = !r.Hidden;   // (Visible reads false until the window shows)
+                if (r.Hidden)
+                {
+                    // Still needs the current fonts: the previous ones are disposed after a change of scaling
+                    if (r.Title != null) r.Title.Font = fonts.Body;
+                    if (r.Sub != null) r.Sub.Font = fonts.Caption;
+                    if (r.Right != null) r.Right.Font = fonts.Body;
+                    continue;
+                }
                 if (y > 0 && r.Line && !r.Tight) _lines.Add(y);
                 int left = pad + (r.Picture != null ? S(40 + 14) : 0);
                 if (r.Right != null) { r.Right.Font = fonts.Body; (r.Right as IThemed)?.Fit(s); }
@@ -363,7 +390,7 @@ namespace PowerHz
             }
             var size = new Size(width, y);
             if (Size != size) Size = size;
-            Invalidate();
+            if (rescaled || !_lines.SequenceEqual(before)) Invalidate();   // a new size repaints by itself
         }
 
         protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(Parent?.BackColor ?? BackColor);

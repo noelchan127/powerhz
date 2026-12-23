@@ -20,7 +20,7 @@ namespace PowerHz
     internal sealed class SettingsForm : Form
     {
         readonly IAppHost _host;
-        readonly float _sim;                 // >1 only in --selftest, to preview high-DPI layout
+        float _sim;                          // >1 only in --selftest, to preview high-DPI layout
         readonly Panel _tabs = new Panel();
         readonly PageTab _settingsTab = new PageTab("Settings"), _aboutTab = new PageTab("About");
         readonly Page _settingsPage = new Page(), _aboutPage = new Page { Visible = false };
@@ -121,7 +121,11 @@ namespace PowerHz
                                       "To quit, right-click the tray icon and choose Exit.";
 
             // ---------- About ----------
-            try { _logo = new Icon(typeof(SettingsForm).Assembly.GetManifestResourceStream("app.ico"), 128, 128).ToBitmap(); }
+            try
+            {
+                using (var file = typeof(SettingsForm).Assembly.GetManifestResourceStream("app.ico"))
+                using (var big = new Icon(file, 128, 128)) _logo = big.ToBitmap();
+            }
             catch { _logo = _icon?.ToBitmap(); }
             var app = new Card();
             app.Add(new CardRow
@@ -321,12 +325,13 @@ namespace PowerHz
                     row.Managed.Checked = managed;
                     bool hasRates = row.AC.Items.Count > 0;
                     // Rates can be chosen while auto-switch is off, ready for when it's turned on
-                    row.AC.Enabled = row.Battery.Enabled = managed && hasRates;
+                    row.AC.Enabled = row.Battery.Enabled = hasRates;
                     bool drr = row.Dynamic != "";
                     if (!row.AC.DroppedDown) Select(row.AC, RateTarget.For(ds, true, row.Rates, drr));
                     if (!row.Battery.DroppedDown) Select(row.Battery, RateTarget.For(ds, false, row.Rates, drr));
                     row.ACRow.Strong = managed && ac;   // the power state in use now stands out
                     row.BatteryRow.Strong = managed && !ac;
+                    row.ACRow.Hidden = row.BatteryRow.Hidden = !managed;   // one line until it's switched on
 
                     var target = RateTarget.For(ds, ac, row.Rates, drr);
                     string state = !hasRates ? "no refresh rates reported by the driver"
@@ -364,9 +369,19 @@ namespace PowerHz
             if (!sameDisplays) RebuildDisplays();
             LoadState();
             ApplyTheme();
+            int bottom = Bottom;
             FitPages();   // a longer status line wraps; nothing moves if the size is the same
             ResumeLayout(true);
+            // Grown (a display switched on or plugged in): move up rather than off the bottom of the screen
+            if (Bottom > bottom && WindowState == FormWindowState.Normal)
+            {
+                var area = Screen.FromControl(this).WorkingArea;
+                if (bottom <= area.Bottom && Bottom > area.Bottom) Top = Math.Max(area.Top, area.Bottom - Height);
+            }
         }
+
+        /// <summary>For --selftest: as if moved to a monitor with another scaling.</summary>
+        internal void PreviewScale(float scale) { _sim = scale; FitPages(); }
 
         /// <summary>Lays out both pages for the monitor's scaling and sizes the window to the taller one.</summary>
         void FitPages()
@@ -385,7 +400,7 @@ namespace PowerHz
             _tabs.Bounds = new Rectangle(0, 0, S(PageWidth), _settingsTab.Bottom + S(4));
 
             _settingsPage.Arrange(S(PageWidth), s, _fonts);
-            _aboutPage.Arrange(S(PageWidth), s, _fonts);
+            if (old != _fonts) _aboutPage.Arrange(S(PageWidth), s, _fonts);   // its text never changes
             var page = new Size(S(PageWidth), Math.Max(_settingsPage.Body.Height, _aboutPage.Body.Height));
 
             // With many displays or high scaling the window could be taller than the screen: scroll instead
@@ -395,7 +410,7 @@ namespace PowerHz
             if (page.Height > max && max > S(100))
             {
                 page.Height = max;
-                page.Width += SystemInformation.VerticalScrollBarWidth;
+                page.Width += SystemInformation.GetVerticalScrollBarWidthForDpi(DeviceDpi);
                 _tabs.Width = page.Width;
             }
             var place = new Rectangle(new Point(0, _tabs.Height), page);
@@ -412,6 +427,14 @@ namespace PowerHz
         {
             base.OnDpiChanged(e);
             FitPages();
+        }
+
+        // Windows reports a new accent colour this way as well, sometimes only this way
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_DWMCOLORIZATIONCOLORCHANGED = 0x320;
+            base.WndProc(ref m);
+            if (m.Msg == WM_DWMCOLORIZATIONCOLORCHANGED && !IsDisposed) ApplyTheme();
         }
 
         // Esc closes the window; Ctrl+Tab goes to the other page

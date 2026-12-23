@@ -17,7 +17,6 @@ namespace PowerHz
         public static ContextMenuStrip Create(IAppHost host)
         {
             var menu = new ContextMenuStrip();
-            Look(menu, host);
             menu.Opening += (s, e) =>
             {
                 Look(menu, host);

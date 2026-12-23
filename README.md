@@ -90,7 +90,7 @@ follows it too: upgrading keeps it off, and ticking the option in the installer 
 
 ### Settings window
 Open it from **Settings…** in the tray menu, or from the Start Menu. Each connected display has its own
-card: switch it on and choose its plugged-in and battery rates. A new
+card: switch it on to choose its plugged-in and battery rates (a display that isn't switched takes one line). A new
 monitor appears as soon as it's connected, and the rate lists update if you change resolution.
 
 Changes apply immediately, and only to the display and power state you changed: a rate you picked in

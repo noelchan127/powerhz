@@ -1108,7 +1108,16 @@ namespace PowerHz
                             var manage = checks.FirstOrDefault(c => c.Text.StartsWith("Switch this display") && !c.Checked);
                             if (manage != null)
                             {
+                                // One line while it's off; its rates appear, in view, when it's switched on
+                                int shown = combos.Count(c => c.Visible), h0 = AllControls(f).OfType<Page>().First().Body.Height;
+                                Check(shown == host.Settings.Displays.Values.Count(d => d.Managed) * 2, $"rates shown only for switched displays ({shown} lists)");
                                 manage.Checked = true;
+                                f.RefreshState();
+                                Check(combos.Count(c => c.Visible) == shown + 2 && AllControls(f).OfType<Page>().First().Body.Height > h0,
+                                      "switching a display on shows its rates");
+                                var clipped3 = new List<string>();
+                                FindClipped(f, clipped3);
+                                Check(clipped3.Count == 0, "…nothing clipped" + (clipped3.Count > 0 ? " → " + string.Join("; ", clipped3) : ""));
                                 Check(host.Settings.Displays.Values.Count(d => d.Managed) >= 2, "ticking 'Switch this display' enables it");
                             }
                             var bat = combos[1];
@@ -1153,6 +1162,8 @@ namespace PowerHz
             var readme = new FakeHost(new List<DisplayInfo> { l[0], l[3] }, ac: false);
             foreach (var ds in readme.Settings.Displays.Values) { ds.Managed = true; ds.BatteryHz = 60; }
             readme.SetRate("internal", false, 120, dynamic: true);
+            WindowStress();
+
             foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
             {
                 readme.Settings.Theme = theme;
@@ -1182,6 +1193,71 @@ namespace PowerHz
                     f.Close();
                 }
             }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int GetGuiResources(IntPtr process, int which);
+
+        // Windows drawing objects aren't counted by the memory checks: a leak shows only after hours of use
+        static (int gdi, int user) Gui()
+        {
+            GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            using (var p = System.Diagnostics.Process.GetCurrentProcess()) return (GetGuiResources(p.Handle, 0), GetGuiResources(p.Handle, 1));
+        }
+
+        static void WindowStress()
+        {
+            var host = new FakeHost(Laptop(), ac: true);
+            var open = new List<double>(); var refresh = new List<double>(); var menuMs = new List<double>();
+            (int gdi, int user) first = (0, 0);
+            for (int i = 0; i < 25; i++)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                using (var f = new SettingsForm(host))
+                {
+                    f.StartPosition = FormStartPosition.Manual;
+                    f.Location = new Point(0, 0);
+                    f.Show();
+                    f.Update();
+                    open.Add(sw.Elapsed.TotalMilliseconds);
+                    // Moved to a monitor with another scaling and back, with a display switched on in between:
+                    // controls that were hidden meanwhile must not be left with the old, disposed fonts
+                    f.PreviewScale(1.5f); f.Refresh();
+                    host.SetManaged(host.Displays()[1].Key, i % 2 == 0);
+                    f.RefreshState(); f.Refresh();
+                    f.PreviewScale(1f); f.Refresh();
+                    host.OnAC = i % 2 == 0;
+                    f.RefreshState();
+                    f.Update();
+                    sw.Restart();
+                    f.RefreshState();   // nothing changed: the usual case
+                    f.Update();
+                    refresh.Add(sw.Elapsed.TotalMilliseconds);
+                    if (i == 24)
+                    {
+                        var area = Screen.FromControl(f).WorkingArea;
+                        f.Location = new Point(0, Math.Max(area.Top, area.Bottom - f.Height));
+                        host.SetManaged(host.Displays()[2].Key, true);
+                        f.RefreshState();
+                        Check(f.Bottom <= area.Bottom || f.Top == area.Top, $"growing at the bottom of the screen: stays on it ({f.Bounds}, screen to {area.Bottom})");
+                    }
+                    f.Close();
+                }
+                using (var menu = TrayMenu.Create(host))
+                {
+                    sw.Restart();
+                    menu.Show(0, 0);
+                    menu.Update();
+                    menuMs.Add(sw.Elapsed.TotalMilliseconds);
+                    menu.Close();
+                    (menu.Tag as Font)?.Dispose();
+                }
+                if (i == 4) first = Gui();
+            }
+            var last = Gui();
+            string T(List<double> l) => $"first {l[0]:0} ms, then typically {l.Skip(1).OrderBy(x => x).ElementAt(12):0.0} ms";
+            Info($"opening the window: {T(open)}; refreshing it unchanged: {T(refresh)}; opening the menu: {T(menuMs)}");
+            Check(last.gdi <= first.gdi + 10 && last.user <= first.user + 10,
+                  $"no drawing objects leaked by 20 more windows and menus (GDI {first.gdi} → {last.gdi}, USER {first.user} → {last.user})");
         }
 
         static IEnumerable<Control> AllControls(Control c)
