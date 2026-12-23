@@ -1,4 +1,7 @@
 ; PowerHz (formerly Refresh Rate Switcher) – per-user installer (no admin rights needed)
+; Copyright (C) 2026 Noel Chan
+; SPDX-License-Identifier: GPL-3.0-or-later
+;
 ; Build: makensis installer.nsi   (expects the built app in bin\Release\net48, or set /DBINDIR=path)
 ;
 ; Silent install:   PowerHz-Setup-x.y.z.exe /S              (starts with Windows)
@@ -12,12 +15,15 @@ Unicode true
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "Win\COM.nsh"
+!include "Win\Propkey.nsh"
 
 !define APPNAME   "PowerHz"
 !define APPID     "PowerHz"
 !define EXENAME   "PowerHz.exe"
 !define VERSION   "1.3.0"
 !define PUBLISHER "Noel Chan"
+!define NOTIFYID  "NoelChan.PowerHz"   ; the same as AppInfo.NotificationId
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}"
 !define RUNKEY    "Software\Microsoft\Windows\CurrentVersion\Run"
 !define APPROVEDKEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"   ; Windows' Startup apps on/off switch
@@ -54,7 +60,7 @@ VIAddVersionKey "FileDescription" "${APPNAME} Setup"
 VIAddVersionKey "FileVersion"     "${VERSION}"
 VIAddVersionKey "ProductVersion"  "${VERSION}"
 VIAddVersionKey "CompanyName"     "${PUBLISHER}"
-VIAddVersionKey "LegalCopyright"  "Copyright (C) 2026 ${PUBLISHER}"
+VIAddVersionKey "LegalCopyright"  "Copyright (C) 2026 ${PUBLISHER} - GPL-3.0-or-later"
 
 !define MUI_ICON   "app.ico"
 !define MUI_UNICON "app.ico"
@@ -314,6 +320,45 @@ Function RemoveLegacyApp
   DetailPrint "Replaced ${OLDNAME} (now called ${APPNAME})."
 FunctionEnd
 
+; Gives the shortcut the same identity as the running app, so Windows shows one taskbar button for both when it's
+; pinned. If any step fails the shortcut simply stays without it.
+!macro ShortcutAppId LNK ID
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+  ${If} $0 P<> 0
+    ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+    ${If} $1 P<> 0
+      ${IPersistFile::Load} $1 '("${LNK}",${STGM_READWRITE})'
+      ${IUnknown::QueryInterface} $0 '("${IID_IPropertyStore}",.r2)'
+      ${If} $2 P<> 0
+        System::Call 'oleaut32::SysAllocString(w "${ID}")p.r3'
+        System::Call '*${SYSSTRUCT_PROPERTYKEY}(${PKEY_AppUserModel_ID})p.r4'
+        System::Call '*${SYSSTRUCT_PROPVARIANT}(${VT_BSTR},,&i4 $3)p.r5'   ; setup is 32-bit
+        ${IPropertyStore::SetValue} $2 '($4,$5)'
+        System::Free $4
+        System::Free $5
+        System::Call 'oleaut32::SysFreeString(p r3)'
+        ${IPropertyStore::Commit} $2 ""
+        ${IUnknown::Release} $2 ""
+        ${IPersistFile::Save} $1 '("${LNK}",1)'
+      ${EndIf}
+      ${IUnknown::Release} $1 ""
+    ${EndIf}
+    ${IUnknown::Release} $0 ""
+  ${EndIf}
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
 Section "Install"
   Call StopApp
   Call RemoveLegacyApp
@@ -337,6 +382,7 @@ Section "Install"
 
   ; Start Menu shortcut (per-user Start Menu)
   CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\${EXENAME}" 0
+  !insertmacro ShortcutAppId "$SMPROGRAMS\${APPNAME}.lnk" "${NOTIFYID}"
 
   ; Settings → Apps → Installed apps entry
   WriteRegStr   HKCU "${UNINSTKEY}" "DisplayName"     "${APPNAME}"
@@ -348,7 +394,7 @@ Section "Install"
   WriteRegStr   HKCU "${UNINSTKEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
-  WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" 120
+  WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" 360
 
   ; Installed to a different folder this time: remove the old copy's files (only ours, and the folder if empty)
   ${If} $OldDir != ""
@@ -381,7 +427,7 @@ Section "Uninstall"
   DeleteRegValue HKCU "${RUNKEY}" "${APPID}"
   DeleteRegValue HKCU "${APPROVEDKEY}" "${APPID}"
   DeleteRegKey   HKCU "Software\${APPID}"
-  DeleteRegKey   HKCU "Software\Classes\AppUserModelId\NoelChan.PowerHz"
+  DeleteRegKey   HKCU "Software\Classes\AppUserModelId\${NOTIFYID}"
   DeleteRegKey   HKCU "Software\${OLDID}"   ; settings under the old name, if they were never moved
   DeleteRegKey   HKCU "${UNINSTKEY}"
 SectionEnd

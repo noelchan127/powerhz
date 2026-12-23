@@ -128,6 +128,9 @@ foreach ($f in $exeName, "$exeName.config", 'LICENSE.txt', 'Uninstall.exe') {
 Check (Test-Path (Join-Path $installDir 'app.ico')) 'icon file for notifications installed'
 $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'PowerHz.lnk'
 Check (Test-Path $lnk) 'Start Menu shortcut created'
+$item = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $lnk)).ParseName('PowerHz.lnk')
+Check ($item.ExtendedProperty('System.AppUserModel.ID') -eq 'NoelChan.PowerHz') "shortcut has the app's identity ($($item.ExtendedProperty('System.AppUserModel.ID')))"
+Check ((New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath -eq $installedExe) 'shortcut starts the installed app'
 $u = Get-ItemProperty $uninstKey -ErrorAction SilentlyContinue
 Check ($u.DisplayVersion -eq $Version) "Installed apps entry shows version $($u.DisplayVersion)"
 Check ((RunValue) -eq "`"$installedExe`" --background") "starts with Windows by default: $(RunValue)"
@@ -183,6 +186,17 @@ WindowsDark 0
 Screenshot 'installed-app-light-again'
 Check ((Brightness "$results\installed-app-light-again-window.png") -gt 200) '…and back to light'
 Remove-Item "$results\installed-app-light-again-*.png"
+
+# Windows' "Text size" raised while the window is open: the whole window grows, and shrinks back
+function WindowWidth { $r = New-Object W32+RECT; [W32]::GetWindowRect($h, [ref]$r) | Out-Null; $r.Right - $r.Left }
+$ak = 'HKCU:\Software\Microsoft\Accessibility'
+$w0 = WindowWidth
+if (-not (Test-Path $ak)) { New-Item $ak -Force | Out-Null }
+Set-ItemProperty $ak TextScaleFactor 150 -Type DWord; WindowsDark 0
+$w1 = WindowWidth
+Screenshot 'installed-app-text150'
+Remove-ItemProperty $ak TextScaleFactor; WindowsDark 0
+Check ($w1 -gt $w0 * 1.4 -and (WindowWidth) -eq $w0) "text size 150%: window width $w0 → $w1 → $(WindowWidth)"
 
 [W32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
 Start-Sleep 3

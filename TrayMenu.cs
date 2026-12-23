@@ -63,7 +63,12 @@ namespace PowerHz
             menu.Items.Clear();
             foreach (var it in old) it.Dispose();
 
-            if (!(menu.Tag is Font bold)) menu.Tag = bold = new Font(menu.Font, FontStyle.Bold);
+            var bold = menu.Tag as Font;
+            if (bold == null || bold.Size != menu.Font.Size || bold.Name != menu.Font.Name)   // first time, or Windows' text size changed
+            {
+                bold?.Dispose();
+                menu.Tag = bold = new Font(menu.Font, FontStyle.Bold);
+            }
 
             var s = host.Settings;
             var displays = host.Displays();
@@ -106,7 +111,7 @@ namespace PowerHz
                 {
                     var ds = s.Get(d.Key);
                     bool managed = ds != null && ds.Managed;
-                    var sub = new ToolStripMenuItem($"{d.Name} · {Now(d)}" + (managed ? "" : "  (not switched)"));
+                    var sub = new ToolStripMenuItem($"{d.Name.Replace("&", "&&")} · {Now(d)}" + (managed ? "" : "  (not switched)"));
                     var manage = new ToolStripMenuItem("Switch this display") { Checked = managed };
                     string key = d.Key;
                     manage.Click += (o, e) => host.SetManaged(key, !managed);

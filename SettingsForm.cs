@@ -24,7 +24,7 @@ namespace PowerHz
         readonly Panel _tabs = new Panel();
         readonly PageTab _settingsTab = new PageTab("Settings"), _aboutTab = new PageTab("About");
         readonly Page _settingsPage = new Page(), _aboutPage = new Page { Visible = false };
-        readonly CardRow _power;
+        readonly CardRow _power, _colours;
         readonly Card _general;
         readonly Switch _enabled, _startup, _notify;
         readonly DropDown _themeChoice;
@@ -115,7 +115,7 @@ namespace PowerHz
             _general = new Card();
             _general.Add(new CardRow { Title = Words(_startup.Text), Right = _startup });
             _general.Add(new CardRow { Title = Words(_notify.Text), Right = _notify });
-            _general.Add(new CardRow { Title = Words("Colours"), Right = _themeChoice });
+            _colours = _general.Add(new CardRow { Title = Words("Colours"), Sub = Words(""), Right = _themeChoice });
             AddCard(_settingsPage, _general);
             _settingsPage.Hint.Text = "Closing this window keeps " + AppInfo.Name + " running in the system tray. " +
                                       "To quit, right-click the tray icon and choose Exit.";
@@ -161,7 +161,7 @@ namespace PowerHz
             _copy.Click += (s, e) =>
             {
                 Cursor = Cursors.WaitCursor;
-                try { Clipboard.SetText(DiagnosticText(_host)); _copy.Text = "Copied ✓"; }
+                try { Clipboard.SetText(DiagnosticText(_host, this)); _copy.Text = "Copied ✓"; }
                 catch { _copy.Text = "Couldn't copy"; }
                 finally { Cursor = Cursors.Default; }
                 // Back to normal after a few seconds, so copying again shows it worked again
@@ -220,7 +220,9 @@ namespace PowerHz
             // Light/dark, accent colour and contrast themes all arrive as one of these
             if (e.Category != UserPreferenceCategory.General && e.Category != UserPreferenceCategory.Color &&
                 e.Category != UserPreferenceCategory.VisualStyle && e.Category != UserPreferenceCategory.Accessibility) return;
-            if (!IsDisposed) ApplyTheme();
+            if (IsDisposed) return;
+            ApplyTheme();
+            FitPages();   // Windows' text size may have changed
         }
 
         void ApplyTheme()
@@ -228,6 +230,7 @@ namespace PowerHz
             var t = Theme.For(_host.Settings.Theme);
             if (t.Equals(_theme)) return;
             _theme = t;
+            _colours.Sub.Text = t.HighContrast ? "Windows' contrast theme is in use" : "";   // …so the choice has no effect now
             BackColor = _tabs.BackColor = t.Back;
             ForeColor = t.Text;
             _settingsTab.SetTheme(t);
@@ -386,10 +389,16 @@ namespace PowerHz
         /// <summary>Lays out both pages for the monitor's scaling and sizes the window to the taller one.</summary>
         void FitPages()
         {
-            float s = Scale100();
+            var screen = IsHandleCreated ? Screen.FromHandle(Handle) : Screen.FromPoint(Cursor.Position);
+            // Windows' text size enlarges the whole window, as far as the screen allows
+            float s = Math.Min(Scale100() * Theme.TextScale(), Math.Max(Scale100(), screen.WorkingArea.Width / (PageWidth + 60f)));
             int S(float v) => (int)Math.Round(v * s);
             var old = _fonts;
-            if (_fonts == null || _fontScale != s) { _fonts = new CardFonts(SystemFonts.MessageBoxFont.FontFamily, s); _fontScale = s; }
+            if (_fonts == null || _fontScale != s) 
+            {
+                using (var windows = SystemFonts.MessageBoxFont) _fonts = new CardFonts(windows.FontFamily, s);
+                _fontScale = s;
+            }
             Font = _fonts.Body;
 
             _settingsTab.Font = _aboutTab.Font = _fonts.Body;
@@ -404,7 +413,6 @@ namespace PowerHz
             var page = new Size(S(PageWidth), Math.Max(_settingsPage.Body.Height, _aboutPage.Body.Height));
 
             // With many displays or high scaling the window could be taller than the screen: scroll instead
-            var screen = IsHandleCreated ? Screen.FromHandle(Handle) : Screen.FromPoint(Cursor.Position);
             int frame = SizeFromClientSize(Size.Empty).Height;
             int max = screen.WorkingArea.Height - frame - _tabs.Height - S(16);
             if (page.Height > max && max > S(100))
@@ -448,6 +456,16 @@ namespace PowerHz
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        // Opened on a monitor with another scaling than the main one: only known now that the window exists
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            FitPages();
+            if (StartPosition != FormStartPosition.CenterScreen) return;
+            var area = Screen.FromHandle(Handle).WorkingArea;
+            Location = new Point(area.X + (area.Width - Width) / 2, Math.Max(area.Y, area.Y + (area.Height - Height) / 2));
         }
 
         protected override void OnShown(EventArgs e)
@@ -509,7 +527,7 @@ namespace PowerHz
             return lines.Count > 0 ? lines : new List<string> { "Graphics: (none reported)" };
         }
 
-        internal static string DiagnosticText(IAppHost host)
+        internal static string DiagnosticText(IAppHost host, Control window = null)
         {
             var sb = new StringBuilder();
             sb.AppendLine($"{AppInfo.Name} {AppInfo.Version}");
@@ -525,6 +543,9 @@ namespace PowerHz
             var ps = SystemInformation.PowerStatus;
             sb.AppendLine($"Power: {ps.PowerLineStatus}, battery {ps.BatteryChargeStatus}");
             sb.AppendLine($"Auto-switch: {(host.Settings.Enabled ? "on" : "off")}");
+            var look = Theme.For(host.Settings.Theme);
+            sb.AppendLine($"Window: {(window == null ? "" : $"scaling {window.DeviceDpi * 100 / 96}%, ")}text size {Theme.TextScale() * 100:0}%, " +
+                          $"colours {host.Settings.Theme} ({(look.HighContrast ? "contrast theme" : look.Dark ? "dark" : "light")})");
             foreach (var line in GraphicsInfo()) sb.AppendLine(line);
             foreach (var d in host.Displays())
             {

@@ -879,13 +879,8 @@ namespace PowerHz
             Check(shown.RateReset(At(120)) && shown.RateReset(At(60, dyn: true)) && !shown.RateReset(At(60)) && !shown.RateReset(At(165, w: 1280)),
                   "a rate reset right after switching is noticed; a full-screen game's resolution isn't taken for one");
 
-            bool? told = null;
-            using (var notice = new PowerSourceNotice(ac => told = ac))
-            {
-                for (int i = 0; i < 100 && told == null; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
-                Check(notice.Registered && told == (SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Offline),
-                      $"Windows reports the power source directly ({(told == null ? "nothing received" : told.Value ? "mains" : "battery")})");
-            }
+            Check(TrayApp.KeepPending("display change", "retry") && !TrayApp.KeepPending("power status", "retry") && !TrayApp.KeepPending("retry", ""),
+                  "a display change (often the app's own first try) doesn't put off the retry; plugging in does replace it");
 
             Check(TrayApp.PowerWaitMs <= 500, $"looks again {TrayApp.PowerWaitMs} ms after any other power notification");
 
@@ -1067,6 +1062,15 @@ namespace PowerHz
                     Need("switch on", t.Accent, t.Card, 3); Need("switch knob", t.AccentText, t.Accent, 3); Need("switch off", t.SwitchBorder, t.Card, 3);
                     Check(low.Count == 0, $"{(dark ? "dark" : "light")}, accent {(accent == null ? "from Windows" : accent.Value.Name)}: readable" + (low.Count > 0 ? " → " + string.Join(", ", low) : ""));
                 }
+            using (var bmp = new Bitmap(4, 4))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                Theme.Box(g, new Rectangle(0, 0, 0, 0), 4, Color.Red, Color.Red);
+                Theme.Box(g, new Rectangle(0, 0, 1, 3), 4, Color.Red, Color.Red, 2);
+            }
+            Check(true, "a box too small to draw is no error");
+            float text = Theme.TextScale();
+            Check(text >= 1 && text <= 2.25f, $"Windows' text size read ({text * 100:0}%)");
             Check(Theme.For(AppTheme.Dark).Dark && !Theme.For(AppTheme.Light).Dark || SystemInformation.HighContrast, "Light and Dark override Windows' choice");
         }
 

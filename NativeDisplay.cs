@@ -372,12 +372,13 @@ namespace PowerHz
 
         // How long Windows took for each request of the switch in progress, for "Copy system info"
         static readonly List<string> _steps = new List<string>();
+        internal static bool TimeSteps;   // only while switching: not the questions whether Dynamic is possible
 
         static int Timed(string what, Func<int> request)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             int r = request();
-            lock (_steps) if (_steps.Count < 20) _steps.Add($"{what} {sw.ElapsedMilliseconds}");
+            lock (_steps) if (TimeSteps && _steps.Count < 20) _steps.Add($"{what} {sw.ElapsedMilliseconds}");
             return r;
         }
 
@@ -558,7 +559,9 @@ namespace PowerHz
                     var c = c0.Clone();
                     uint extra = requests[n](c, i0);
                     int v = Set(c, SDC_VALIDATE | extra);
-                    if (v != 0) { codes.Add($"check {v}"); continue; }   // try the next way
+                    if (v != 0) codes.Add($"check {v}");
+                    if (v == ERROR_ACCESS_DENIED) break;   // no change allowed now: the other ways would get the same answer
+                    if (v != 0) continue;   // try the next way
                     int r = Set(c, SDC_APPLY | SDC_SAVE_TO_DATABASE | extra);
                     var after = Query(true);
                     var idx2 = after == null ? new List<int>() : PathsFor(after, deviceName);

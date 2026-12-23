@@ -193,7 +193,7 @@ public, so leave out anything personal.
 Security problems: please don't post them as issues. Use the
 [private reporting form](../../security/advisories/new) instead. See [SECURITY.md](SECURITY.md) for details.
 
-## License
+## Licence
 Copyright (C) 2026 Noel Chan
 
 This program is free software: you can redistribute it and/or modify it under the terms of the

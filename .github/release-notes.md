@@ -2,6 +2,7 @@ Windows tray app that sets the display refresh rate automatically when you plug 
 
 ### What's new in the next version
 - **New look with dark mode.** The settings window and tray menu follow Windows' light or dark mode and accent colour, or can be set to always light or dark. Contrast themes are supported. It uses no more memory than before.
+- The settings window follows Windows' text size (Settings → Accessibility), and opens at the right size on a monitor with different scaling.
 - With several displays the settings window is shorter: a display that isn't switched takes one line. The mouse wheel over a closed list scrolls the window instead of changing the rate.
 - **Switches as soon as you plug in or unplug.** It used to wait half a second first. A charger that drops out for a moment while connecting (common with USB-C) still causes only one switch.
 - After unlocking, switching starts sooner, and a change Windows refuses is tried again after 1 second instead of 5.

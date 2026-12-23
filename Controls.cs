@@ -45,7 +45,7 @@ namespace PowerHz
             _fitted = (s, Font);
             _s = s;
             int text = Math.Max(TextRenderer.MeasureText("Off", Font).Width, TextRenderer.MeasureText("On", Font).Width);
-            Size = new Size(text + (int)(50 * s), (int)(28 * s));
+            Size = new Size(text + (int)(57 * s), (int)(28 * s));   // room for the focus ring around the word
             Invalidate();
         }
 
@@ -135,6 +135,7 @@ namespace PowerHz
 
         protected override void OnMouseEnter(EventArgs e) { _hot = true; base.OnMouseEnter(e); Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { _hot = false; base.OnMouseLeave(e); Invalidate(); }
+        protected override void OnChangeUICues(UICuesEventArgs e) { base.OnChangeUICues(e); Invalidate(); }
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
         protected override void OnSelectedIndexChanged(EventArgs e) { base.OnSelectedIndexChanged(e); Invalidate(); }
@@ -210,8 +211,9 @@ namespace PowerHz
         {
             if (_t == null) return;
             e.Graphics.Clear(BackColor);
-            Theme.Box(e.Graphics, ClientRectangle, 4 * _s, _down ? _t.Card : _hot ? _t.ControlHover : _t.Control, _t.ControlBorder, Math.Max(1, (int)_s));
-            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, _down ? _t.SubText : _t.Text,
+            bool lit = _t.HighContrast && (_hot || _down);   // contrast themes have one background, so use their highlight
+            Theme.Box(e.Graphics, ClientRectangle, 4 * _s, lit ? _t.Accent : _down ? _t.Card : _hot ? _t.ControlHover : _t.Control, _t.ControlBorder, Math.Max(1, (int)_s));
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, lit ? _t.AccentText : _down ? _t.SubText : _t.Text,
                                   TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             if (Focused && ShowFocusCues) _t.Focus(e.Graphics, ClientRectangle, 4 * _s, _s);
         }
@@ -363,7 +365,7 @@ namespace PowerHz
                 if (y > 0 && r.Line && !r.Tight) _lines.Add(y);
                 int left = pad + (r.Picture != null ? S(40 + 14) : 0);
                 if (r.Right != null) { r.Right.Font = fonts.Body; (r.Right as IThemed)?.Fit(s); }
-                int textW = width - left - pad - (r.Right != null ? r.Right.Width + S(12) : 0);
+                int textW = Math.Max(S(60), width - left - pad - (r.Right != null ? r.Right.Width + S(12) : 0));
                 int titleH = Measure(r.Title, r.Large ? fonts.Large : r.Strong ? fonts.Strong : fonts.Body);
                 int subH = Measure(r.Sub, fonts.Caption);
                 int textH = titleH + (subH > 0 ? S(1) + subH : 0);
@@ -405,7 +407,7 @@ namespace PowerHz
                 foreach (int y in _lines) e.Graphics.DrawLine(pen, (int)_s, y, Width - (int)_s - 1, y);
             }
             foreach (var r in Rows)
-                if (r.Picture != null)
+                if (r.Picture != null && r.Title != null)
                 {
                     int size = (int)(40 * _s);
                     e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;

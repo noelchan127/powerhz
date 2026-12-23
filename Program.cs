@@ -103,7 +103,8 @@ namespace PowerHz
                         if (k.GetValue("DisplayName") as string != AppInfo.Name) k.SetValue("DisplayName", AppInfo.Name);
                         if (k.GetValue("IconUri") as string != icon) k.SetValue("IconUri", icon);
                     }
-                    SetCurrentProcessExplicitAppUserModelID(AppInfo.NotificationId);
+                    int hr = SetCurrentProcessExplicitAppUserModelID(AppInfo.NotificationId);
+                    if (hr < 0) Marshal.ThrowExceptionForHR(hr);
                 }
                 catch (Exception ex) { LogError(ex); }
             }

@@ -75,15 +75,21 @@ namespace PowerHz
             return t;
         }
 
-        static Theme Contrast() => new Theme
+        static Theme Contrast() 
         {
-            HighContrast = true,
-            Back = SystemColors.Window, Card = SystemColors.Window, CardBorder = SystemColors.WindowText, Line = SystemColors.WindowText,
-            Text = SystemColors.WindowText, SubText = SystemColors.WindowText, Disabled = SystemColors.GrayText, Link = SystemColors.HotTrack,
-            Control = SystemColors.Window, ControlHover = SystemColors.Window, ControlBorder = SystemColors.WindowText,
-            Popup = SystemColors.Window, PopupHover = SystemColors.Highlight, PopupHoverText = SystemColors.HighlightText,
-            Accent = SystemColors.Highlight, AccentText = SystemColors.HighlightText, SwitchBorder = SystemColors.WindowText,
-        };
+            // Fixed values: SystemColors change by themselves with the contrast theme, so two themes read at
+            // different times would always look equal and the window wouldn't follow
+            Color Now(Color c) => Color.FromArgb(c.ToArgb());
+            return new Theme
+            {
+                HighContrast = true,
+            Back = Now(SystemColors.Window), Card = Now(SystemColors.Window), CardBorder = Now(SystemColors.WindowText), Line = Now(SystemColors.WindowText),
+            Text = Now(SystemColors.WindowText), SubText = Now(SystemColors.WindowText), Disabled = Now(SystemColors.GrayText), Link = Now(SystemColors.HotTrack),
+            Control = Now(SystemColors.Window), ControlHover = Now(SystemColors.Window), ControlBorder = Now(SystemColors.WindowText),
+            Popup = Now(SystemColors.Window), PopupHover = Now(SystemColors.Highlight), PopupHoverText = Now(SystemColors.HighlightText),
+            Accent = Now(SystemColors.Highlight), AccentText = Now(SystemColors.HighlightText), SwitchBorder = Now(SystemColors.WindowText),
+            };
+        }
 
         /// <summary>
         /// The shade of the accent colour Windows' own switches use: a light one on dark, a darker one on light.
@@ -136,7 +142,7 @@ namespace PowerHz
 
         public bool Equals(Theme o) =>
             o != null && Dark == o.Dark && HighContrast == o.HighContrast && Back.ToArgb() == o.Back.ToArgb() &&
-            Text.ToArgb() == o.Text.ToArgb() && Accent.ToArgb() == o.Accent.ToArgb() && Link.ToArgb() == o.Link.ToArgb();
+            Text.ToArgb() == o.Text.ToArgb() && Disabled.ToArgb() == o.Disabled.ToArgb() && AccentText.ToArgb() == o.AccentText.ToArgb() && Accent.ToArgb() == o.Accent.ToArgb() && Link.ToArgb() == o.Link.ToArgb();
         public override bool Equals(object o) => Equals(o as Theme);
         public override int GetHashCode() => Back.ToArgb() ^ Accent.ToArgb();
 
@@ -151,18 +157,38 @@ namespace PowerHz
             catch { return false; }   // older Windows: stays as it is
         }
 
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, int flags);
+
+        /// <summary>Windows' own "Text size" (Settings → Accessibility), 1 to 2.25.</summary>
+        internal static float TextScale()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Accessibility"))
+                    return k?.GetValue("TextScaleFactor") is int percent ? Math.Min(2.25f, Math.Max(1f, percent / 100f)) : 1f;
+            }
+            catch { return 1f; }
+        }
+
         /// <summary>Title bar in the window's own colour (Windows 11), or just dark or light (Windows 10).</summary>
         public void ApplyToWindow(IntPtr h)
         {
             int dark = Dark ? 1 : 0;
             if (!Dwm(h, 20, dark)) Dwm(h, 19, dark);        // DWMWA_USE_IMMERSIVE_DARK_MODE (19 before Windows 10 2004)
             Dwm(h, 35, HighContrast ? -1 : ColorTranslator.ToWin32(Back));   // DWMWA_CAPTION_COLOR, -1 = default
+            SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x37);   // redraw the frame (Windows 10 doesn't by itself); nothing moves
         }
 
         /// <summary>Rounded corners for a menu, drawn by Windows 11. False on Windows 10 (square, with our own border).</summary>
         public bool RoundPopup(IntPtr h)
         {
-            if (HighContrast || !Dwm(h, 33, 2)) return false;   // DWMWA_WINDOW_CORNER_PREFERENCE = round
+            if (HighContrast)   // the menu's window is reused: back to Windows' own corners and border
+            {
+                Dwm(h, 33, 0);
+                Dwm(h, 34, -1);
+                return false;
+            }
+            if (!Dwm(h, 33, 2)) return false;                   // DWMWA_WINDOW_CORNER_PREFERENCE = round
             Dwm(h, 34, ColorTranslator.ToWin32(CardBorder));    // DWMWA_BORDER_COLOR
             return true;
         }
@@ -179,6 +205,7 @@ namespace PowerHz
         {
             var p = new GraphicsPath();
             float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+            if (d <= 0) return p;   // too small to draw: nothing, rather than an error
             p.AddArc(r.X, r.Y, d, d, 180, 90);
             p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
             p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
