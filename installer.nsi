@@ -21,7 +21,7 @@ Unicode true
 !define APPNAME   "PowerHz"
 !define APPID     "PowerHz"
 !define EXENAME   "PowerHz.exe"
-!define VERSION   "1.3.0"
+!define VERSION   "1.4.0"
 !define PUBLISHER "Noel Chan"
 !define NOTIFYID  "NoelChan.PowerHz"   ; the same as AppInfo.NotificationId
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}"
