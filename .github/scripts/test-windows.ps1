@@ -65,6 +65,7 @@ using System.Runtime.InteropServices;
 public static class W32 {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, string l, uint flags, uint ms, out IntPtr result);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 }
@@ -124,9 +125,12 @@ Check ((Install $setup) -eq 0) 'installer exit code 0'
 foreach ($f in $exeName, "$exeName.config", 'LICENSE.txt', 'Uninstall.exe') {
   Check (Test-Path (Join-Path $installDir $f)) "installed $f"
 }
-Check (-not (Test-Path (Join-Path $installDir 'app.ico'))) 'no unused loose icon file installed'
+Check (Test-Path (Join-Path $installDir 'app.ico')) 'icon file for notifications installed'
 $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'PowerHz.lnk'
 Check (Test-Path $lnk) 'Start Menu shortcut created'
+$item = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $lnk)).ParseName('PowerHz.lnk')
+Check ($item.ExtendedProperty('System.AppUserModel.ID') -eq 'NoelChan.PowerHz') "shortcut has the app's identity ($($item.ExtendedProperty('System.AppUserModel.ID')))"
+Check ((New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath -eq $installedExe) 'shortcut starts the installed app'
 $u = Get-ItemProperty $uninstKey -ErrorAction SilentlyContinue
 Check ($u.DisplayVersion -eq $Version) "Installed apps entry shows version $($u.DisplayVersion)"
 Check ((RunValue) -eq "`"$installedExe`" --background") "starts with Windows by default: $(RunValue)"
@@ -139,6 +143,9 @@ $procs = AppProcs
 Check ($procs.Count -eq 1) "app is running ($($procs.Count) process)"
 $app = $procs[0]
 Note ('idle in tray: ' + (Usage $app))
+$idKey = 'HKCU:\Software\Classes\AppUserModelId\NoelChan.PowerHz'
+$idv = Get-ItemProperty $idKey -ErrorAction SilentlyContinue
+Check ($idv.DisplayName -eq 'PowerHz' -and $idv.IconUri -eq (Join-Path $installDir 'app.ico')) "notifications have their own name and icon ($($idv.IconUri))"
 $cpu0 = $app.TotalProcessorTime; Start-Sleep 20; $app.Refresh()
 $cpuMs = ($app.TotalProcessorTime - $cpu0).TotalMilliseconds
 Note ("CPU over 20 s idle: {0:N0} ms" -f $cpuMs)
@@ -157,6 +164,39 @@ $h = [W32]::FindWindow([NullString]::Value, $windowTitle)
 Check ($h -ne [IntPtr]::Zero) 'settings window opened'
 Screenshot 'installed-app'
 Note ('with window open: ' + (Usage $app))
+
+# Dark mode turned on in Windows while the window is open: it follows at once
+function WindowsDark([int]$dark) {
+  Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' AppsUseLightTheme (1 - $dark) -Type DWord
+  $r = [IntPtr]::Zero
+  [W32]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [IntPtr]::Zero, 'ImmersiveColorSet', 2, 3000, [ref]$r) | Out-Null   # WM_SETTINGCHANGE
+  Start-Sleep 3
+}
+function Brightness([string]$png) {
+  $b = New-Object System.Drawing.Bitmap $png
+  $c = $b.GetPixel([int]($b.Width / 2), $b.Height - 14); $b.Dispose()   # the window's background, below the text
+  ($c.R + $c.G + $c.B) / 3
+}
+Check ((Brightness "$results\installed-app-window.png") -gt 200) 'light window while Windows uses light mode'
+WindowsDark 1
+Screenshot 'installed-app-dark'
+Check ((Brightness "$results\installed-app-dark-window.png") -lt 60) 'dark mode turned on in Windows: the open window follows'
+Note ('with window open, after changing colours: ' + (Usage $app))
+WindowsDark 0
+Screenshot 'installed-app-light-again'
+Check ((Brightness "$results\installed-app-light-again-window.png") -gt 200) '…and back to light'
+Remove-Item "$results\installed-app-light-again-*.png"
+
+# Windows' "Text size" raised while the window is open: the whole window grows, and shrinks back
+function WindowWidth { $r = New-Object W32+RECT; [W32]::GetWindowRect($h, [ref]$r) | Out-Null; $r.Right - $r.Left }
+$ak = 'HKCU:\Software\Microsoft\Accessibility'
+$w0 = WindowWidth
+if (-not (Test-Path $ak)) { New-Item $ak -Force | Out-Null }
+Set-ItemProperty $ak TextScaleFactor 150 -Type DWord; WindowsDark 0
+$w1 = WindowWidth
+Screenshot 'installed-app-text150'
+Remove-ItemProperty $ak TextScaleFactor; WindowsDark 0
+Check ($w1 -gt $w0 * 1.4 -and (WindowWidth) -eq $w0) "text size 150%: window width $w0 → $w1 → $(WindowWidth)"
 
 [W32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE
 Start-Sleep 3
@@ -346,7 +386,7 @@ Check ((RunValue) -eq "`"$(Join-Path $otherDir $exeName)`" --background") 'start
 Start-Process (Join-Path $otherDir 'Uninstall.exe') -ArgumentList '/S' -Wait
 for ($i = 0; $i -lt 60 -and (Test-Path $uninstKey); $i++) { Start-Sleep -Milliseconds 500 }
 Start-Sleep 1
-Check (-not (Test-Path $otherDir) -and -not (Test-Path $settingsKey) -and $null -eq (RunValue)) 'uninstall from the new folder leaves nothing behind'
+Check (-not (Test-Path $otherDir) -and -not (Test-Path $settingsKey) -and $null -eq (RunValue) -and -not (Test-Path $idKey)) 'uninstall from the new folder leaves nothing behind'
 
 # ------------------------------------------------------------------ result
 Check (-not (Test-Path $errorLog)) 'no errors logged by the app'

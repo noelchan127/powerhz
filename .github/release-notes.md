@@ -1,12 +1,19 @@
 Windows tray app that sets the display refresh rate automatically when you plug in or unplug.
 
-### What's new in 1.3.0
-- **New name: PowerHz** (formerly Refresh Rate Switcher). Installing PowerHz replaces Refresh Rate Switcher: it closes and removes the old app, keeps your "start with Windows" choice, and takes over your settings.
-- **Windows 11 Dynamic refresh rate (DRR).** On screens that support it, each power state can now be set to **Dynamic**: full speed when something on screen moves, a lower rate when nothing does. For example, a fixed 120 Hz when plugged in and Dynamic (120 Hz) on battery. Monitors with more than one Dynamic option (e.g. 120 and 240 Hz) get each of them. New laptops with DRR get Dynamic on battery by default, and the tray icon shows a small bar while Dynamic is on. The app no longer turns DRR off unless you choose a fixed rate.
-- After waking from sleep, switching waits until you unlock: Windows doesn't allow display changes on the lock screen.
-- **Copy system info** now includes your graphics card and driver version.
-- **Report a problem** link on the About tab, and a bug report form on GitHub. Security problems still go through the private reporting form.
-- About tab: link to all my apps at [noelchan127.github.io](https://noelchan127.github.io/).
+### What's new in 1.4.0
+- **New look with dark mode.** The settings window and tray menu follow Windows' light or dark mode and accent colour, or can be set to always light or dark. Contrast themes are supported. It uses no more memory than before.
+- The settings window follows Windows' text size (Settings → Accessibility), and opens at the right size on a monitor with different scaling.
+- The window has no Close button any more: use the X or Esc (it keeps running in the tray, as before). Ctrl+Tab goes to About and back.
+- With several displays the settings window is shorter: a display that isn't switched takes one line. The mouse wheel over a closed list scrolls the window instead of changing the rate.
+- **Switches as soon as you plug in or unplug.** It used to wait half a second first. A charger that drops out for a moment while connecting (common with USB-C) still causes only one switch.
+- After unlocking, switching starts sooner, and a change Windows refuses is tried again after 1 second instead of 5.
+- If the graphics driver or a laptop maker's tool resets the rate just after a switch, PowerHz sets it again, once. Rates you pick in Windows later are still left alone.
+- A refusal at the moment of plugging in or unplugging no longer makes PowerHz give up on Dynamic refresh rate, or show a warning, unless Windows refuses again.
+- **Fixed:** the first click on the tray icon after every start did nothing.
+- **Fixed:** notifications showed an old icon, e.g. "60" when the rate had just been set to 120 Hz. They now show the new rate, and PowerHz's own logo at the top. Windows lists PowerHz's notifications under a new entry, so if you had turned them off in Windows Settings, turn them off again there.
+- **Fixed:** in the tray menu, submenus were all bold, and `&` in a monitor's name was shown wrongly.
+- **Fixed:** a laptop that briefly reports its power source as unknown is no longer taken as plugged in.
+- **Copy system info** now lists the last switches and how long each took.
 
 Earlier changes are listed in the [previous releases](https://github.com/noelchan127/powerhz/releases).
 

@@ -57,7 +57,8 @@ namespace PowerHz
                 ("Power events & retries", d => EventTests()),
                 ("Robustness", d => RobustnessTests()),
                 ("Display cache", d => CacheTests()),
-                ("Tray menu", d => MenuTests()),
+                ("Colours", d => ThemeTests()),
+                ("Tray menu", d => { MenuTests(); MenuPictures(d); }),
                 ("Settings window", WindowTests),
             };
             foreach (var (name, run) in steps)
@@ -758,6 +759,51 @@ namespace PowerHz
                 Check(RateTarget.DynamicTops(mon, ds).Contains(120), "…and Dynamic (120 Hz) is still offered");
             }
 
+            // 10. Switching at once after unplugging, with the graphics driver still busy: a refusal then is tried
+            //     again before Dynamic is remembered as not available, before falling back and before any message
+            {
+                var d = Screen(true);
+                d.CurrentHz = 120; d.PhysicalHz = 120;
+                var ds = new DisplaySettings { Key = d.Key, Managed = true, PluggedInHz = 120, BatteryHz = 60, DrrKnown = true };
+                TrayApp.Store(ds, false, 120, true);
+                foreach (var why in new[] { DrrFailure.Refused, DrrFailure.Ignored, DrrFailure.Error })
+                {
+                    d.DrrOn = false;
+                    var cache = new ApplyCache(); var blocked = new HashSet<string>();
+                    var drv = new FakeDriver { D = d, Dynamic = top => why };
+                    var o = TrayApp.ApplyDisplay(d, ds, false, mon, true, false, cache, blocked, drv, early: true);
+                    Check(o.Retry && !o.Busy && o.NoticeTitle == null && !o.SettingsChanged && blocked.Count == 0 &&
+                          ds.DrrRefusedTops.Count == 0 && !ds.DrrRefused && !drv.Calls.Any(c => c.StartsWith("fixed")),
+                          $"{why} right after unplugging: nothing remembered, no fallback, tried again [{string.Join(", ", drv.Calls)}]");
+                    drv.Dynamic = top => DrrFailure.None;
+                    o = TrayApp.ApplyDisplay(d, ds, false, mon, true, true, cache, blocked, drv);
+                    Check(o.Set == "Dynamic (120 Hz)" && !o.Retry, "…and the retry turns it on");
+                }
+                d.DrrOn = false;
+                {
+                    var cache = new ApplyCache(); var blocked = new HashSet<string>();
+                    var drv = new FakeDriver { D = d, Dynamic = top => DrrFailure.Refused };
+                    TrayApp.ApplyDisplay(d, ds, false, mon, true, false, cache, blocked, drv, early: true);
+                    var o = TrayApp.ApplyDisplay(d, ds, false, mon, true, true, cache, blocked, drv);
+                    Check(ds.DrrRefusedTops.Contains(120) && o.NoticeTitle != null && d.CurrentHz == 60, "refused again on the retry: that's Windows' answer, fixed 60 Hz");
+                }
+            }
+
+            // 11. The same for a fixed rate: no warning unless the retry fails too, then exactly one
+            {
+                var d = Screen(true);
+                var ds = new DisplaySettings { Key = d.Key, Managed = true, PluggedInHz = 240, BatteryHz = 60 };
+                var drv = new FakeDriver { D = d, FixedFails = true };
+                var cache = new ApplyCache(); var blocked = new HashSet<string>();
+                var o1 = TrayApp.ApplyDisplay(d, ds, true, mon, false, false, cache, blocked, drv, early: true);
+                var o2 = TrayApp.ApplyDisplay(d, ds, true, mon, false, true, cache, blocked, drv);
+                var o3 = TrayApp.ApplyDisplay(d, ds, true, mon, false, true, cache, blocked, drv);
+                Check(o1.Retry && o1.NoticeTitle == null && o2.NoticeTitle != null && o3.NoticeTitle == null,
+                      "driver refuses a fixed rate right after plugging in: quiet at first, one warning if it keeps refusing");
+                var o4 = TrayApp.ApplyDisplay(d, ds, true, mon, false, true, new ApplyCache(), blocked, drv);
+                Check(o4.NoticeTitle != null, "…a rate chosen in the app still warns straight away");
+            }
+
             // 6. Fixed rates still switch and retry as before
             {
                 var d = Screen(true);
@@ -816,7 +862,27 @@ namespace PowerHz
                   !TrayApp.KeepPending("power status", "display change") && !TrayApp.KeepPending("resume", "power status") &&
                   TrayApp.KeepPending("display change", "power status"),
                   "a burst of power notifications doesn't push the switch back; wake still takes over");
-            Check(TrayApp.PowerWaitMs <= 500, $"switch {TrayApp.PowerWaitMs} ms after plugging in or unplugging");
+            Check(TrayApp.SwitchNow(true, "", long.MaxValue) && TrayApp.SwitchNow(true, "display change", 60000) && TrayApp.SwitchNow(true, "power status", 60000),
+                  "plugging in or unplugging switches at once, whatever else was waiting");
+            Check(!TrayApp.SwitchNow(false, "", long.MaxValue), "a battery-% update doesn't");
+            Check(!TrayApp.SwitchNow(true, "", 300), "a charger that drops out while connecting: waits to see where it settles");
+            Check(!TrayApp.SwitchNow(true, "resume", long.MaxValue), "just woken: left to the wake re-apply");
+            Check(TrayApp.ReadAC(PowerLineStatus.Online, false) && !TrayApp.ReadAC(PowerLineStatus.Offline, true) &&
+                  TrayApp.ReadAC(PowerLineStatus.Unknown, true) && !TrayApp.ReadAC(PowerLineStatus.Unknown, false),
+                  "power source reported as unknown for a moment: the last known one counts");
+            Check(TrayApp.RetryMs(0, false) == 1000 && TrayApp.RetryMs(2, false) == 5000 && TrayApp.RetryMs(3, false) == null &&
+                  TrayApp.RetryMs(0, true) == 500 && TrayApp.RetryMs(7, true) == 5000 && TrayApp.RetryMs(8, true) == null,
+                  "a refused change is tried again after 1 s, then less often, and not for ever");
+
+            DisplayInfo At(int hz, int w = 1920, bool dyn = false) => new DisplayInfo { DeviceName = "X", Width = w, Height = 1080, CurrentHz = hz, DrrOn = dyn, PhysicalHz = dyn ? 120 : 0 };
+            var shown = new TrayApp.Shown(At(60));
+            Check(shown.RateReset(At(120)) && shown.RateReset(At(60, dyn: true)) && !shown.RateReset(At(60)) && !shown.RateReset(At(165, w: 1280)),
+                  "a rate reset right after switching is noticed; a full-screen game's resolution isn't taken for one");
+
+            Check(TrayApp.KeepPending("display change", "retry") && !TrayApp.KeepPending("power status", "retry") && !TrayApp.KeepPending("retry", ""),
+                  "a display change (often the app's own first try) doesn't put off the retry; plugging in does replace it");
+
+            Check(TrayApp.PowerWaitMs <= 500, $"looks again {TrayApp.PowerWaitMs} ms after any other power notification");
 
             Check(SettingsForm.WindowsName("Windows 10 Pro", "26100") == "Windows 11 Pro" &&
                   SettingsForm.WindowsName("Windows 10 Home", "19045") == "Windows 10 Home" &&
@@ -903,6 +969,7 @@ namespace PowerHz
             public void SetManaged(string key, bool on) => Settings.Get(key).Managed = on;
             public void SetRate(string key, bool forAC, int hz, bool dynamic = false) => TrayApp.Store(Settings.Get(key), forAC, hz, dynamic);
             public void SetNotifications(bool on) => Settings.Notifications = on;
+            public void SetTheme(AppTheme theme) => Settings.Theme = theme;
             public bool StartupEnabled { get; set; } = true;
             public void OpenSettings(bool about = false) { }
             public void Exit() { }
@@ -923,6 +990,13 @@ namespace PowerHz
 
         static void MenuTests()
         {
+            using (var menu = TrayMenu.Create(new FakeHost(Laptop(), ac: true)))
+            {
+                menu.Show(0, 0);
+                Check(menu.Visible && menu.Items.Count > 5, "the very first click on the tray icon opens the menu");
+                menu.Close();
+            }
+            Check(Balloon.StructSize == (IntPtr.Size == 8 ? 976 : 956), $"notification struct size {Balloon.StructSize}");
             using (var menu = new ContextMenuStrip())
             {
                 var one = new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false);
@@ -945,14 +1019,71 @@ namespace PowerHz
             }
         }
 
+        // The menu as it appears on screen, with a submenu open
+        static void MenuPictures(string dir)
+        {
+            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
+            {
+                var host = new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false);
+                host.Settings.Theme = theme;
+                host.SetRate("internal", false, 165, dynamic: true);
+                using (var menu = TrayMenu.Create(host))
+                {
+                    menu.Show(40, 40);
+                    var sub = menu.Items.OfType<ToolStripMenuItem>().First(i => i.Text.StartsWith("On battery:"));
+                    sub.Select();
+                    sub.ShowDropDown();
+                    for (int i = 0; i < 40; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
+                    var r = Rectangle.Inflate(Rectangle.Union(menu.Bounds, sub.DropDown.Bounds), 20, 20);
+                    using (var bmp = new Bitmap(r.Width, r.Height))
+                    {
+                        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
+                        bmp.Save(Path.Combine(dir, $"menu-{theme}.png".ToLowerInvariant()), ImageFormat.Png);
+                    }
+                    Check(sub.DropDown.Visible && sub.DropDown.Renderer is MenuRenderer, $"{theme} menu: submenus drawn the same way");
+                    menu.Close();
+                }
+            }
+        }
+
+        static void ThemeTests()
+        {
+            // Text must stay readable (WCAG AA: 4.5, and 3 for shapes) whatever accent colour is chosen in Windows
+            foreach (bool dark in new[] { false, true })
+                foreach (var accent in new Color?[] { null, Color.Yellow, Color.FromArgb(40, 40, 40), Color.White, Color.FromArgb(0, 120, 212), Color.FromArgb(255, 140, 0) })
+                {
+                    var t = Theme.Make(dark, accent);
+                    var low = new List<string>();
+                    void Need(string what, Color a, Color b, double min) { if (Theme.Ratio(a, b) < min) low.Add($"{what} {Theme.Ratio(a, b):0.0}"); }
+                    Need("text on card", t.Text, t.Card, 4.5); Need("text on window", t.Text, t.Back, 4.5);
+                    Need("grey text on card", t.SubText, t.Card, 4.5); Need("grey text on window", t.SubText, t.Back, 4.5);
+                    Need("link", t.Link, t.Card, 4.5); Need("menu", t.Text, t.Popup, 4.5); Need("grey in menu", t.SubText, t.Popup, 4.5);
+                    Need("pointed at", t.PopupHoverText, t.PopupHover, 4.5); Need("drop-down", t.Text, t.Control, 4.5);
+                    Need("switch on", t.Accent, t.Card, 3); Need("switch knob", t.AccentText, t.Accent, 3); Need("switch off", t.SwitchBorder, t.Card, 3);
+                    Check(low.Count == 0, $"{(dark ? "dark" : "light")}, accent {(accent == null ? "from Windows" : accent.Value.Name)}: readable" + (low.Count > 0 ? " → " + string.Join(", ", low) : ""));
+                }
+            using (var bmp = new Bitmap(4, 4))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                Theme.Box(g, new Rectangle(0, 0, 0, 0), 4, Color.Red, Color.Red);
+                Theme.Box(g, new Rectangle(0, 0, 1, 3), 4, Color.Red, Color.Red, 2);
+            }
+            Check(true, "a box too small to draw is no error");
+            float text = Theme.TextScale();
+            Check(text >= 1 && text <= 2.25f, $"Windows' text size read ({text * 100:0}%)");
+            Check(Theme.For(AppTheme.Dark).Dark && !Theme.For(AppTheme.Light).Dark || SystemInformation.HighContrast, "Light and Dark override Windows' choice");
+        }
+
         static void WindowTests(string dir)
         {
             foreach (float scale in new[] { 1f, 1.5f })
             {
                 foreach (bool about in new[] { false, true })
+                foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
                 {
-                    var host = scale == 1f && !about ? new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false)
-                                                     : new FakeHost(Laptop(), ac: true);
+                    var host = scale == 1f ? new FakeHost(new List<DisplayInfo> { Laptop()[0] }, ac: false)
+                                           : new FakeHost(Laptop(), ac: true);
+                    host.Settings.Theme = theme;
                     host.SetRate("internal", false, 165, dynamic: true);   // "Dynamic (165 Hz)" shown and selected
                     long before = GC.GetTotalMemory(true);
                     using (var f = new SettingsForm(host, about, scale))
@@ -962,7 +1093,7 @@ namespace PowerHz
                         f.ShowInTaskbar = false;
                         f.Show();
                         Application.DoEvents();
-                        string name = $"window-{(about ? "about" : "settings")}-{(host.Displays().Count == 1 ? "1display" : "4displays")}-{(int)(scale * 100)}pct.png";
+                        string name = $"window-{(about ? "about" : "settings")}-{(host.Displays().Count == 1 ? "1display" : "4displays")}-{(int)(scale * 100)}pct-{theme}.png".ToLowerInvariant();
                         using (var bmp = new Bitmap(f.Width, f.Height))
                         {
                             f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
@@ -979,7 +1110,7 @@ namespace PowerHz
                         // Exercise the controls like a user would
                         if (!about)
                         {
-                            var combos = AllControls(f).OfType<ComboBox>().ToList();
+                            var combos = AllControls(f).OfType<ComboBox>().Where(c => !(c.Items[0] is string)).ToList();
                             var checks = AllControls(f).OfType<CheckBox>().ToList();
                             Check(combos.Count == host.Displays().Count * 2, $"{combos.Count} rate drop-downs for {host.Displays().Count} display(s)");
                             var first = combos[0];
@@ -989,7 +1120,16 @@ namespace PowerHz
                             var manage = checks.FirstOrDefault(c => c.Text.StartsWith("Switch this display") && !c.Checked);
                             if (manage != null)
                             {
+                                // One line while it's off; its rates appear, in view, when it's switched on
+                                int shown = combos.Count(c => c.Visible), h0 = AllControls(f).OfType<Page>().First().Body.Height;
+                                Check(shown == host.Settings.Displays.Values.Count(d => d.Managed) * 2, $"rates shown only for switched displays ({shown} lists)");
                                 manage.Checked = true;
+                                f.RefreshState();
+                                Check(combos.Count(c => c.Visible) == shown + 2 && AllControls(f).OfType<Page>().First().Body.Height > h0,
+                                      "switching a display on shows its rates");
+                                var clipped3 = new List<string>();
+                                FindClipped(f, clipped3);
+                                Check(clipped3.Count == 0, "…nothing clipped" + (clipped3.Count > 0 ? " → " + string.Join("; ", clipped3) : ""));
                                 Check(host.Settings.Displays.Values.Count(d => d.Managed) >= 2, "ticking 'Switch this display' enables it");
                             }
                             var bat = combos[1];
@@ -997,6 +1137,15 @@ namespace PowerHz
                                   $"Dynamic (165 Hz) selected, Dynamic (120 Hz) offered too ({bat.Text})");
                             f.RefreshState();
                             Check(true, "RefreshState after changes");
+                            // The colour choice applies at once, and the other page is reached with Ctrl+Tab
+                            var colours = AllControls(f).OfType<ComboBox>().First(c => c.Items[0] is string);
+                            var was = f.BackColor;
+                            colours.SelectedIndex = theme == AppTheme.Dark ? 1 : 2;
+                            Check(host.Settings.Theme != theme && f.BackColor != was, "colours change at once when chosen");
+                            colours.SelectedIndex = (int)theme;
+                            Check(f.BackColor == was, "…and back");
+                            Check(AllControls(f).Where(c => c is CheckBox || c is ComboBox).All(c => !string.IsNullOrEmpty(c.AccessibleName)),
+                                  "every switch and drop-down has a name for screen readers");
                             // Windows turns Dynamic on outside the app while the window is open: the longer status
                             // line wraps under the drop-downs instead of widening or clipping the window
                             int w0 = f.Width;
@@ -1025,20 +1174,102 @@ namespace PowerHz
             var readme = new FakeHost(new List<DisplayInfo> { l[0], l[3] }, ac: false);
             foreach (var ds in readme.Settings.Displays.Values) { ds.Managed = true; ds.BatteryHz = 60; }
             readme.SetRate("internal", false, 120, dynamic: true);
-            using (var f = new SettingsForm(readme))
+            WindowStress();
+
+            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
             {
-                f.StartPosition = FormStartPosition.Manual;
-                f.Location = new Point(-20000, -20000);
-                f.ShowInTaskbar = false;
-                f.Show();
-                Application.DoEvents();
-                using (var bmp = new Bitmap(f.Width, f.Height))
+                readme.Settings.Theme = theme;
+                using (var f = new SettingsForm(readme))
                 {
-                    f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
-                    bmp.Save(Path.Combine(dir, "readme-2displays.png"), ImageFormat.Png);
+                    f.StartPosition = FormStartPosition.Manual;
+                    f.Location = new Point(20, 0);
+                    f.TopMost = true;
+                    f.Show();
+                    // From the screen, so the title bar and an open list are as the user sees them
+                    void Picture(string name)
+                    {
+                        for (int i = 0; i < 30; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
+                        using (var bmp = new Bitmap(f.Width, f.Height))
+                        {
+                            using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(f.Location, Point.Empty, f.Size);
+                            bmp.Save(Path.Combine(dir, $"{name}-{theme}.png".ToLowerInvariant()), ImageFormat.Png);
+                        }
+                    }
+                    Picture("readme-2displays");
+                    var list = AllControls(f).OfType<ComboBox>().First();
+                    list.Focus();
+                    list.DroppedDown = true;
+                    Picture("open-list");
+                    Check(list.DroppedDown, $"{theme}: drop-down list opens");
+                    list.DroppedDown = false;
+                    f.Close();
                 }
-                f.Close();
             }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int GetGuiResources(IntPtr process, int which);
+
+        // Windows drawing objects aren't counted by the memory checks: a leak shows only after hours of use
+        static (int gdi, int user) Gui()
+        {
+            GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            using (var p = System.Diagnostics.Process.GetCurrentProcess()) return (GetGuiResources(p.Handle, 0), GetGuiResources(p.Handle, 1));
+        }
+
+        static void WindowStress()
+        {
+            var host = new FakeHost(Laptop(), ac: true);
+            var open = new List<double>(); var refresh = new List<double>(); var menuMs = new List<double>();
+            (int gdi, int user) first = (0, 0);
+            for (int i = 0; i < 25; i++)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                using (var f = new SettingsForm(host))
+                {
+                    f.StartPosition = FormStartPosition.Manual;
+                    f.Location = new Point(0, 0);
+                    f.Show();
+                    f.Update();
+                    open.Add(sw.Elapsed.TotalMilliseconds);
+                    // Moved to a monitor with another scaling and back, with a display switched on in between:
+                    // controls that were hidden meanwhile must not be left with the old, disposed fonts
+                    f.PreviewScale(1.5f); f.Refresh();
+                    host.SetManaged(host.Displays()[1].Key, i % 2 == 0);
+                    f.RefreshState(); f.Refresh();
+                    f.PreviewScale(1f); f.Refresh();
+                    host.OnAC = i % 2 == 0;
+                    f.RefreshState();
+                    f.Update();
+                    sw.Restart();
+                    f.RefreshState();   // nothing changed: the usual case
+                    f.Update();
+                    refresh.Add(sw.Elapsed.TotalMilliseconds);
+                    if (i == 24)
+                    {
+                        var area = Screen.FromControl(f).WorkingArea;
+                        f.Location = new Point(0, Math.Max(area.Top, area.Bottom - f.Height));
+                        host.SetManaged(host.Displays()[2].Key, true);
+                        f.RefreshState();
+                        Check(f.Bottom <= area.Bottom || f.Top == area.Top, $"growing at the bottom of the screen: stays on it ({f.Bounds}, screen to {area.Bottom})");
+                    }
+                    f.Close();
+                }
+                using (var menu = TrayMenu.Create(host))
+                {
+                    sw.Restart();
+                    menu.Show(0, 0);
+                    menu.Update();
+                    menuMs.Add(sw.Elapsed.TotalMilliseconds);
+                    menu.Close();
+                    (menu.Tag as Font)?.Dispose();
+                }
+                if (i == 4) first = Gui();
+            }
+            var last = Gui();
+            string T(List<double> l) => $"first {l[0]:0} ms, then typically {l.Skip(1).OrderBy(x => x).ElementAt(12):0.0} ms";
+            Info($"opening the window: {T(open)}; refreshing it unchanged: {T(refresh)}; opening the menu: {T(menuMs)}");
+            Check(last.gdi <= first.gdi + 10 && last.user <= first.user + 10,
+                  $"no drawing objects leaked by 20 more windows and menus (GDI {first.gdi} → {last.gdi}, USER {first.user} → {last.user})");
         }
 
         static IEnumerable<Control> AllControls(Control c)
@@ -1058,21 +1289,18 @@ namespace PowerHz
             {
                 if (!c.Visible) continue;
                 var area = parent.DisplayRectangle;
-                if (parent is TabPage || parent is Form) area = new Rectangle(Point.Empty, parent.ClientSize);
+                if (parent is Page || parent is Form) area = new Rectangle(Point.Empty, parent.ClientSize);
                 bool scrolls = parent is ScrollableControl sc && sc.AutoScroll && sc.VerticalScroll.Visible;
                 if (scrolls) _log.AppendLine($"      {parent.GetType().Name} '{Trim(parent.Text)}' scrolls (content {c.Height} px, visible {area.Height} px)");
                 if (c.Right > area.Right + 1 || (!scrolls && c.Bottom > area.Bottom + 1))
                     found.Add($"{c.GetType().Name} '{Trim(c.Text)}' {c.Bounds} outside {parent.GetType().Name} {area}");
-                if ((c is Label || c is CheckBox || c is Button) && c.AutoSize)
+                if (c is Label && c.Text.Length > 0)
                 {
-                    var pref = c.GetPreferredSize(new Size(c.MaximumSize.Width > 0 ? c.MaximumSize.Width : 0, 0));
+                    var pref = c.GetPreferredSize(new Size(c.Width, 0));
                     if (pref.Width > c.Width + 1 || pref.Height > c.Height + 1)
                         found.Add($"{c.GetType().Name} '{Trim(c.Text)}' needs {pref} has {c.Size}");
                 }
-                if (c is TabControl tc)
-                    foreach (TabPage p in tc.TabPages) FindClipped(p, found);
-                else
-                    FindClipped(c, found);
+                FindClipped(c, found);
             }
         }
 

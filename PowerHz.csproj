@@ -10,7 +10,7 @@
     <RootNamespace>PowerHz</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <Product>PowerHz</Product>
     <Company>Noel Chan</Company>
     <Authors>Noel Chan</Authors>
@@ -23,6 +23,11 @@
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Management" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The sharp, large version of the icon for the About page -->
+    <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
   </ItemGroup>
 
 </Project>

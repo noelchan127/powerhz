@@ -13,6 +13,49 @@ namespace PowerHz
     /// <summary>Builds the tray icon's right-click menu. Rebuilt each time it opens, so it's always current.</summary>
     internal static class TrayMenu
     {
+        /// <summary>The tray icon's menu, filled in each time it opens.</summary>
+        public static ContextMenuStrip Create(IAppHost host)
+        {
+            var menu = new ContextMenuStrip();
+            menu.Opening += (s, e) =>
+            {
+                Look(menu, host);
+                Build(menu, host);
+                float scale = menu.Font.GetHeight() / 16f;   // 1 at 100% scaling
+                int v = (int)Math.Round(4 * scale);
+                menu.Padding = new Padding(menu.Padding.Left, v, menu.Padding.Right, v);
+                foreach (ToolStripItem it in menu.Items) Style(it, menu, scale);
+                // Windows Forms cancels opening a menu that was still empty at this point: without this, the
+                // first click on the tray icon after every start did nothing
+                e.Cancel = false;
+            };
+            return menu;
+        }
+
+        /// <summary>Light or dark, read each time it opens.</summary>
+        static void Look(ContextMenuStrip menu, IAppHost host)
+        {
+            var t = Theme.For(host.Settings.Theme);
+            menu.BackColor = t.Popup;
+            menu.Renderer = new MenuRenderer(t, t.RoundPopup(menu.Handle));
+        }
+
+        // A little more room per entry than Windows Forms gives, and rounded submenus like the menu itself
+        static void Style(ToolStripItem item, ContextMenuStrip menu, float scale)
+        {
+            if (!(item is ToolStripMenuItem m)) return;
+            int v = (int)Math.Round(3 * scale);
+            m.Padding = new Padding(0, v, 0, v);
+            if (!m.HasDropDownItems) return;
+            m.DropDown.Font = menu.Font;   // not bold like the entry it belongs to
+            m.DropDown.Padding = menu.Padding;
+            m.DropDown.Opening += (s, e) =>
+            {
+                if (s is ToolStripDropDown d && item.Owner?.Renderer is MenuRenderer r) r.Theme.RoundPopup(d.Handle);
+            };
+            foreach (ToolStripItem it in m.DropDownItems) Style(it, menu, scale);
+        }
+
         public static void Build(ContextMenuStrip menu, IAppHost host)
         {
             // Dispose the previous items so their handles/images don't accumulate
@@ -20,7 +63,12 @@ namespace PowerHz
             menu.Items.Clear();
             foreach (var it in old) it.Dispose();
 
-            if (!(menu.Tag is Font bold)) menu.Tag = bold = new Font(menu.Font, FontStyle.Bold);
+            var bold = menu.Tag as Font;
+            if (bold == null || bold.Size != menu.Font.Size || bold.Name != menu.Font.Name)   // first time, or Windows' text size changed
+            {
+                bold?.Dispose();
+                menu.Tag = bold = new Font(menu.Font, FontStyle.Bold);
+            }
 
             var s = host.Settings;
             var displays = host.Displays();
@@ -63,7 +111,7 @@ namespace PowerHz
                 {
                     var ds = s.Get(d.Key);
                     bool managed = ds != null && ds.Managed;
-                    var sub = new ToolStripMenuItem($"{d.Name} · {Now(d)}" + (managed ? "" : "  (not switched)"));
+                    var sub = new ToolStripMenuItem($"{d.Name.Replace("&", "&&")} · {Now(d)}" + (managed ? "" : "  (not switched)"));
                     var manage = new ToolStripMenuItem("Switch this display") { Checked = managed };
                     string key = d.Key;
                     manage.Click += (o, e) => host.SetManaged(key, !managed);

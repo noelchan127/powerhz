@@ -38,11 +38,20 @@ namespace PowerHz
         readonly IDisplayDriver _driver = new WindowsDisplay();
         (int hz, int argb, int size, bool dynamic) _iconDrawn;   // what the tray icon currently shows
         int _retries;   // follow-up passes scheduled for failed changes or rates not reported yet
+        bool _announceOwed;  // a power change couldn't be set at once: announce it when a retry sets it
         long _notifyTicks;   // test mode: time spent in Windows showing notifications during one Apply
 
         // Power source the rates were last applied for. Battery-percentage notifications arrive as
         // the same event as plugging in or unplugging; only a real change re-applies the rates.
-        bool _lastAC;
+        bool _lastAC = true;
+        long _lastSwitch;        // Stopwatch time the last switch for a power change or wake finished (0 = none yet)
+        long _signalAt;          // Stopwatch time Windows first reported the power change being handled (0 = none)
+
+        // What each switched display showed right after a power change or waking. A driver or laptop tool that
+        // resets the rate moments later is corrected once (see Settle).
+        readonly Dictionary<string, Shown> _settled = new Dictionary<string, Shown>(StringComparer.OrdinalIgnoreCase);
+        long _settledAt;
+        readonly HashSet<string> _corrected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // already set again once
 
         // Signalled by a second launch (e.g. Start Menu shortcut) to open this instance's window
         public const string ShowMenuEventName = @"Local\PowerHz_ShowMenu";
@@ -80,10 +89,12 @@ namespace PowerHz
                 return list;
             }, d => NativeDisplay.GetSupportedRates(d.DeviceName));
 
-            _menu = new ContextMenuStrip();
-            _menu.Opening += (s, e) => TrayMenu.Build(_menu, this);
+            _menu = TrayMenu.Create(this);
 
-            _tray = new NotifyIcon { ContextMenuStrip = _menu, Visible = true, Text = AppInfo.Name };
+            // The app's own icon first: Windows keeps the first one it sees for the header of every notification,
+            // which used to be whatever rate and power source the app started with
+            try { _currentIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            _tray = new NotifyIcon { ContextMenuStrip = _menu, Icon = _currentIcon, Visible = true, Text = AppInfo.Name };
             _tray.MouseUp += (s, e) => { if (e.Button == MouseButtons.Left) ShowMenu(); };   // left-click = same menu
             _tray.BalloonTipClicked += (s, e) => OpenSettings();
 
@@ -100,7 +111,14 @@ namespace PowerHz
             }, null, Timeout.Infinite, true);
 
             _debounce = new System.Windows.Forms.Timer();
-            _debounce.Tick += (s, e) => { _debounce.Stop(); var r = _pendingReason; _pendingReason = ""; Apply(r); };
+            _debounce.Tick += (s, e) =>
+            {
+                _debounce.Stop();
+                var r = _pendingReason;
+                _pendingReason = "";
+                Apply(r);
+                if (_displayChangeAfter && r == "retry") { _displayChangeAfter = false; Schedule("display change", DisplayWaitMs); }
+            };
 
             // Fix an out-of-date startup entry (exe moved, or written by 1.1.x without --background).
             // Never creates one: whether to start with Windows is chosen in the installer or the app.
@@ -123,9 +141,15 @@ namespace PowerHz
 
         public Settings Settings => _settings;
 
-        // Unknown (e.g. desktops without a battery) is treated as plugged in
         public bool OnAC => _testPower != null ? _testPower.OnAC
-                          : SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Offline;
+                          : ReadAC(SystemInformation.PowerStatus.PowerLineStatus, _lastAC);
+
+        /// <summary>
+        /// "Unknown" keeps the last known source: plugged in for a desktop without a battery, but a laptop that
+        /// reports it for a moment (e.g. while waking on battery) isn't taken as plugged in.
+        /// </summary>
+        internal static bool ReadAC(PowerLineStatus status, bool last) =>
+            status == PowerLineStatus.Online || (status != PowerLineStatus.Offline && last);
 
         /// <summary>Connected displays, each keyed to the settings it was saved under (shared: read-only).</summary>
         public List<DisplayInfo> Displays() => _displayCache.Displays();
@@ -209,6 +233,7 @@ namespace PowerHz
             public bool DriverCalled, Retry, SettingsChanged;
             public bool Busy;                          // Windows allowed no display change (locked): try again after unlocking
             public string Set;                         // what it was set to, e.g. "Dynamic (120 Hz)"; null = nothing
+            public RateTarget Target;                  // …the same, as a target
             public string NoticeTitle, NoticeText;     // a message to show, if any
             public bool NoticeIsWarning;
         }
@@ -218,12 +243,16 @@ namespace PowerHz
         /// set already isn't set again (cache). If Dynamic doesn't turn on, the fixed fallback rate is set
         /// straight away and Dynamic is blocked for this display until waking or the settings window opens
         /// (drrBlocked); a final no from Windows is also remembered in the settings (DrrFailedFor).
+        /// early: the first try right after a power change, waking or starting, when the graphics driver may still
+        /// be busy with that change itself. A failure then is tried again shortly before it's reported, before
+        /// falling back, and above all before Dynamic is remembered as not available.
         /// </summary>
         internal static DisplayOutcome ApplyDisplay(DisplayInfo d, DisplaySettings ds, bool ac, List<int> rates, bool drrSupported,
-                                                    bool displayChange, ApplyCache cache, ISet<string> drrBlocked, IDisplayDriver driver)
+                                                    bool displayChange, ApplyCache cache, ISet<string> drrBlocked, IDisplayDriver driver,
+                                                    bool early = false)
         {
             var o = new DisplayOutcome();
-            var target = RateTarget.For(ds, ac, rates, ds.Dynamic(ac) && drrSupported);
+            var target = o.Target = RateTarget.For(ds, ac, rates, ds.Dynamic(ac) && drrSupported);
             if (target.Hz <= 0) { o.Retry = true; return o; }   // driver hasn't reported rates yet
             if (displayChange && cache.Skip(d.Key, d.DeviceName, target.Code, ac)) return o;
             if (target.IsMet(d)) { cache.Succeeded(d.Key, d.DeviceName, target.Code, ac); return o; }
@@ -237,7 +266,8 @@ namespace PowerHz
                 if (err == null) { cache.Succeeded(d.Key, d.DeviceName, target.Code, ac); o.Set = target.Text; return o; }
                 int tries = cache.Failed(d.Key, d.DeviceName, target.Code, ac);
                 if (tries < ApplyCache.MaxTries) o.Retry = true;
-                if (tries == 1 || !displayChange)   // warn once, not on every retry
+                if (early) cache.HoldWarning(d.Key);   // the retry warns if it fails too
+                else if (cache.TakeHeldWarning(d.Key) || tries == 1 || !displayChange)   // warn once, not on every retry
                 {
                     o.NoticeTitle = "Couldn't change refresh rate"; o.NoticeText = $"{d.Name}: {target.Text} – {err}"; o.NoticeIsWarning = true;
                 }
@@ -252,17 +282,18 @@ namespace PowerHz
                 o.Set = target.Text;
                 return o;
             }
+            // Windows allowed no change at all (lock screen, UAC prompt): nothing is learnt about Dynamic and no
+            // fallback can be set either. Quietly tried again shortly (Apply limits how often) and after unlocking.
+            if (failure == DrrFailure.Busy) { o.Busy = o.Retry = true; return o; }
+            if (early)
+            {
+                cache.Failed(d.Key, d.DeviceName, target.Code, ac);
+                o.Retry = true;
+                return o;
+            }
             // A final no is remembered in the settings, which already stops it being tried again (only that top
             // rate where Dynamic works at others, so those stay offered). Any other failure blocks Dynamic on this
             // display for the session, so the fallback's own display change doesn't try it again.
-            // Windows allowed no change at all (lock screen): nothing is learnt about Dynamic and no fallback can
-            // be set either. Quietly tried again shortly and after unlocking.
-            if (failure == DrrFailure.Busy)
-            {
-                o.Busy = true;
-                if (cache.Failed(d.Key, d.DeviceName, target.Code, ac) < ApplyCache.MaxTries) o.Retry = true;
-                return o;
-            }
             bool final = failure == DrrFailure.Refused || failure == DrrFailure.Ignored;
             if (final) { ds.DrrFailedFor(target.Hz); o.SettingsChanged = true; }
             else drrBlocked.Add(DrrKey(d));
@@ -304,6 +335,12 @@ namespace PowerHz
             // a rate picked in Windows for this or another display otherwise stays
             if (forAC == OnAC) Apply("manual", key);
             else { UpdateIcon(); _form?.RefreshState(); }
+        }
+
+        public void SetTheme(AppTheme theme)
+        {
+            _settings.Theme = theme;
+            Save();
         }
 
         public void SetNotifications(bool on)
@@ -360,14 +397,51 @@ namespace PowerHz
             if (_testPower == null) HandlePowerEvent(e.Mode);
         }
 
+        // Between going to sleep and being told of waking: unplugged meanwhile, Windows can report that first.
+        // Not switched at once then (the display may not be ready); the wake re-apply follows.
+        bool _asleep;
+
         void HandlePowerEvent(PowerModes mode)
         {
             // StatusChange fires for AC/DC changes and also battery % changes: Apply() checks which.
             // Resume: some drivers reset the mode after sleep, so re-apply after a short delay.
-            // The short wait lets Windows finish reporting the new power source (it often sends 2–3 updates).
-            if (mode == PowerModes.StatusChange) Schedule("power status", PowerWaitMs);
-            else if (mode == PowerModes.Resume) { _displayCache.Invalidate(); _drr.Clear(); _drrBlocked.Clear(); Schedule("resume", 4000); }
+            if (mode == PowerModes.StatusChange)
+            {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                bool changed = OnAC != _lastAC;
+                if (changed && _signalAt == 0) _signalAt = now;
+                // Plugged in or unplugged: switch straight away. Posted, because Windows is waiting for this
+                // event to be handled, and changing the display sends messages of its own.
+                if (!_asleep && SwitchNow(changed, _pendingReason, _lastSwitch == 0 ? long.MaxValue : Ms(now - _lastSwitch)))
+                    try { _uiInvoker.BeginInvoke((Action)PowerChangedNow); } catch { }
+                // Otherwise look again shortly: Windows often sends 2–3 updates, the first before the new source shows
+                else Schedule("power status", PowerWaitMs);
+            }
+            else if (mode == PowerModes.Suspend) _asleep = true;
+            else if (mode == PowerModes.Resume) { _asleep = false; _displayCache.Invalidate(); _drr.Clear(); _drrBlocked.Clear(); _signalAt = System.Diagnostics.Stopwatch.GetTimestamp(); Schedule("resume", 4000); }
         }
+
+        /// <summary>
+        /// Whether a power notification switches the rate at once: the source really changed, no wake re-apply is
+        /// pending (it covers this), and the last switch isn't only just done. A USB-C charger can connect, drop
+        /// out and connect again while it negotiates: the first change switches at once, later ones wait
+        /// PowerWaitMs to see where it settles, so the screen isn't switched back and forth.
+        /// </summary>
+        internal static bool SwitchNow(bool sourceChanged, string pending, long msSinceLastSwitch) =>
+            sourceChanged && pending != "resume" && msSinceLastSwitch >= BounceMs;
+
+        internal const int BounceMs = 2000;
+
+        void PowerChangedNow()
+        {
+            if (OnAC == _lastAC) { _signalAt = 0; return; }   // changed back, or handled meanwhile
+            if (_pendingReason == "resume") return;           // the wake re-apply covers it
+            _debounce.Stop();        // a pending display change or retry is covered by this full pass
+            _pendingReason = "";
+            Apply("power status");
+        }
+
+        static long Ms(long ticks) => ticks * 1000 / System.Diagnostics.Stopwatch.Frequency;
 
         // Windows lets no app change the display while the lock screen shows (it answers "access denied"),
         // e.g. when waking from sleep. Switching waits until the user is back, then everything is re-applied.
@@ -378,8 +452,8 @@ namespace PowerHz
             if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.ConsoleDisconnect) _locked = true;
             else if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect)
             {
-                _locked = false;
-                if (_applyOnUnlock) { _applyOnUnlock = false; Schedule("resume", 1000); }
+                _locked = _asleep = false;   // in use again, even if Windows never reported waking
+                if (_applyOnUnlock) { _applyOnUnlock = false; _signalAt = System.Diagnostics.Stopwatch.GetTimestamp(); Schedule("resume", UnlockWaitMs); }
             }
         }
 
@@ -391,7 +465,8 @@ namespace PowerHz
             try { _cache.KeepOnly(Displays().Select(d => d.Key)); } catch { }
             UpdateIcon();
             _form?.RefreshState();
-            Schedule("display change", 2000);
+            if (_changedAt == 0) _changedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            Schedule("display change", DisplayWaitMs);
         }
 
         // Re-applies everything (and forgets earlier attempts), as opposed to only touching displays
@@ -410,21 +485,43 @@ namespace PowerHz
         internal static int Rank(string reason) =>
             reason == "resume" ? 3 : reason == "power status" ? 2 : reason == "" ? 0 : 1;
 
-        /// <summary>Wait after a power notification before switching (was 1.5 s, restarted by each update).</summary>
+        /// <summary>Wait after a power notification that doesn't switch at once (see SwitchNow).</summary>
         internal const int PowerWaitMs = 500;
+
+        /// <summary>Wait after unlocking. If Windows still refuses changes then, it's tried again quietly (RetryMs).</summary>
+        internal const int UnlockWaitMs = 300;
+
+        /// <summary>
+        /// Wait before follow-up pass n (0 = the first): soon at first, as a refusal is usually over in a moment.
+        /// Null = give up until the next event. busy: Windows allows no display change right now (e.g. a UAC
+        /// prompt is showing): kept up longer (about half a minute), since nothing announces when it's over.
+        /// </summary>
+        internal static int? RetryMs(int n, bool busy) =>
+            n >= (busy ? 8 : ApplyCache.MaxTries) ? (int?)null : n == 0 ? (busy ? 500 : 1000) : n == 1 ? (busy ? 1500 : 3000) : 5000;
 
         /// <summary>
         /// True if a new request should leave the pending one as it is: a lower-priority reason, or another
         /// power notification while one is already waiting (so a burst of them doesn't push the switch back).
         /// </summary>
         internal static bool KeepPending(string reason, string pending) =>
-            Rank(reason) < Rank(pending) || (reason == "power status" && pending == "power status");
+            Rank(reason) < Rank(pending) || (reason == "power status" && pending == "power status") ||
+            // Often the app's own first attempt changed the display: that mustn't put off its retry
+            (reason == "display change" && pending == "retry");
+
+        /// <summary>Wait after a display change, for Windows and the monitors to settle.</summary>
+        internal const int DisplayWaitMs = 2000;
+        bool _displayChangeAfter;   // a display changed while a retry was waiting: looked at after the retry
+        long _changedAt;            // Stopwatch time of the first display change not looked at yet (0 = none)
 
         void Schedule(string reason, int ms)
         {
             // Windows often sends a battery-% notification right after waking: it mustn't replace the
             // pending wake re-apply (which would then be skipped as "nothing changed")
-            if (KeepPending(reason, _pendingReason)) return;
+            if (KeepPending(reason, _pendingReason))
+            {
+                if (reason == "display change" && _pendingReason == "retry") _displayChangeAfter = true;
+                return;
+            }
             _pendingReason = reason;
             _debounce.Stop();
             _debounce.Interval = ms;
@@ -442,13 +539,20 @@ namespace PowerHz
             {
                 // Done after unlocking; the power source isn't marked as handled, so a change is still announced then
                 _applyOnUnlock = true;
+                _signalAt = 0;
                 _testPower?.Log($"locked: {reason} waits for unlock");
                 UpdateIcon();
                 return;
             }
             List<DisplayInfo> displays;
             try { displays = Displays(); }
-            catch { return; }
+            catch (Exception ex)
+            {
+                // Don't lose the event: the same pass again shortly
+                Program.LogError(ex);
+                if (_pendingReason == "" && RetryMs(_retries, false) is int again) { _retries++; Schedule(reason, again); }
+                return;
+            }
 
             if (_settings.EnsureDisplays(displays, Rates, DrrConfirmed)) Save();
 
@@ -460,6 +564,13 @@ namespace PowerHz
             bool sourceChanged = ac != _lastAC;
             reason = ResolveReason(reason, ac, _lastAC);
             _lastAC = ac;
+            // A first try at a moment when the graphics driver may be busy itself
+            bool early = reason == "power change" || reason == "resume" || reason == "startup";
+            if (FullApply(reason)) _announceOwed = false;
+            var reset = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (FullApply(reason)) { _settled.Clear(); _corrected.Clear(); }
+            else reset = Settle(displays, _changedAt != 0 ? _changedAt : started);
+            _changedAt = 0;
 
             bool displayChange = !FullApply(reason) || onlyKey != null;
             if (displayChange)
@@ -474,7 +585,12 @@ namespace PowerHz
             }
 
             var changed = new List<string>();
-            bool retry = false;
+            RateTarget? lastSet = null;
+            bool settled = false;
+            var notices = new List<DisplayOutcome>();
+            bool retry = false, busy = false;
+            long firstDriverCall = 0;
+            NativeDisplay.TakeSteps();   // dry runs made since the last switch don't belong to this one
             if (_settings.Enabled)
             {
                 bool save = false;
@@ -485,35 +601,66 @@ namespace PowerHz
                     var rates = Rates(d);
                     bool drr = ds.Dynamic(ac) && DrrSupported(d);
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                    var o = ApplyDisplay(d, ds, ac, rates, drr, displayChange, _cache, _drrBlocked, _driver);
+                    DisplayOutcome o;
+                    NativeDisplay.TimeSteps = true;
+                    try { o = ApplyDisplay(d, ds, ac, rates, drr, displayChange, _cache, _drrBlocked, _driver, early || reset.Contains(d.Key)); }
+                    finally { NativeDisplay.TimeSteps = false; }
                     if (o.DriverCalled)
                     {
+                        if (firstDriverCall == 0) firstDriverCall = t0;
                         driverTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                         _displayCache.InvalidateDisplays();   // the icon and window should show the new rate
                     }
                     retry |= o.Retry;
-                    if (o.Busy) _applyOnUnlock = true;
+                    // Noted now, not after the other displays (each can take seconds): it may be reset meanwhile
+                    if ((early || (reason == "retry" && o.DriverCalled)) && !_corrected.Contains(d.Key) && !o.Retry && o.NoticeTitle == null)
+                        try
+                        {
+                            var now = o.DriverCalled ? Displays().FirstOrDefault(x => x.Key == d.Key) : d;
+                            if (now != null) { _settled[d.Key] = new Shown(now); settled = true; }
+                        }
+                        catch { }
+                    if (o.Busy) busy = _applyOnUnlock = true;
                     save |= o.SettingsChanged;
-                    if (o.Set != null) changed.Add(displays.Count > 1 ? $"{d.Name}: {o.Set}" : $"Refresh rate set to {o.Set}");
-                    if (o.NoticeTitle != null)
-                        Notify(o.NoticeTitle, o.NoticeText, o.NoticeIsWarning ? ToolTipIcon.Warning : ToolTipIcon.Info, force: true);
+                    if (o.Set != null)
+                    {
+                        changed.Add(displays.Count > 1 ? $"{d.Name}: {o.Set}" : $"Refresh rate set to {o.Set}");
+                        lastSet = o.Target;
+                    }
+                    if (o.NoticeTitle != null) notices.Add(o);
                 }
                 if (save) Save();
             }
 
             // Also when the power source changed during sleep (the wake re-apply handles that)
             bool announce = changed.Count > 0 && (reason == "power change" || reason == "manual" || reason == "enabled" ||
-                                                  (reason == "resume" && sourceChanged));
+                                                  (reason == "resume" && sourceChanged) || _announceOwed);
+            // Not set at the first try: said once a retry has set it
+            if (announce) _announceOwed = false;
+            else if (retry && (reason == "power change" || (reason == "resume" && sourceChanged))) _announceOwed = true;
 
             // Try again shortly for a change the driver refused or rates it hadn't reported yet.
             // Bounded, and never in place of a pending event (which re-applies anyway).
             if (!retry) _retries = 0;
-            else if (_retries < ApplyCache.MaxTries && _pendingReason == "") { _retries++; Schedule("retry", 5000); }
+            else if (_pendingReason == "")
+            {
+                if (RetryMs(_retries, busy) is int wait) { _retries++; Schedule("retry", wait); }
+                else _announceOwed = false;   // given up: not to be announced by some later, unrelated change
+            }
 
             // Icon and window first: showing a notification can take a moment when Windows is busy
             UpdateIcon();
             _form?.RefreshState();
-            if (announce) Notify(AppInfo.StateName(ac), string.Join("\n", changed));
+            if (settled) _settledAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            // After UpdateIcon, so their picture shows the rate now in use
+            foreach (var o in notices)
+                Notify(o.NoticeTitle, o.NoticeText, o.NoticeIsWarning ? ToolTipIcon.Warning : ToolTipIcon.Info, force: true);
+            if (firstDriverCall != 0 && early) _lastSwitch = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (firstDriverCall != 0)
+                NoteSwitch(reason, _signalAt == 0 || !early ? (long?)null : Ms(firstDriverCall - _signalAt), Ms(driverTicks),
+                           changed.Count > 0 ? string.Join("; ", changed) : "not set");
+            _signalAt = 0;
+            if (announce) Notify(AppInfo.StateName(ac), string.Join("\n", changed), picture: changed.Count == 1 ? lastSet : null);
             if (_testPower != null)
             {
                 long total = System.Diagnostics.Stopwatch.GetTimestamp() - started, f = System.Diagnostics.Stopwatch.Frequency;
@@ -523,12 +670,71 @@ namespace PowerHz
             }
         }
 
-        void Notify(string title, string text, ToolTipIcon icon = ToolTipIcon.Info, bool force = false)
+        /// <summary>What a display shows: compared to see whether something changed it.</summary>
+        internal readonly struct Shown
+        {
+            readonly string _dev;
+            readonly int _w, _h, _hz;
+            readonly bool _dynamic;
+            public Shown(DisplayInfo d) { _dev = d.DeviceName; _w = d.Width; _h = d.Height; _hz = d.ShownHz; _dynamic = d.DrrOn; }
+
+            /// <summary>Same display and resolution (so not a full-screen game), but another refresh rate.</summary>
+            public bool RateReset(DisplayInfo d) =>
+                string.Equals(_dev, d.DeviceName, StringComparison.OrdinalIgnoreCase) && _w == d.Width && _h == d.Height &&
+                (_hz != d.ShownHz || _dynamic != d.DrrOn);
+        }
+
+        internal const int SettleMs = 4000;
+
+        /// <summary>
+        /// A display whose rate changed within SettleMs of being set for a power change or waking is set again,
+        /// once. Laptop tools and drivers also react to the charger, sometimes just after this app. Later changes
+        /// are left alone, as before: that's the user picking a rate in Windows. Returns the displays concerned.
+        /// </summary>
+        HashSet<string> Settle(List<DisplayInfo> displays, long changedAt)
+        {
+            var reset = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (_settled.Count == 0) return reset;
+            // The second part: a run of changes can hold this pass back, and the last one may be the user's choice
+            if (Ms(changedAt - _settledAt) > SettleMs ||
+                Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _settledAt) > SettleMs + DisplayWaitMs + 500) { _settled.Clear(); return reset; }
+            foreach (var d in displays)
+            {
+                if (!_settled.TryGetValue(d.Key, out var was) || !was.RateReset(d)) continue;
+                _settled.Remove(d.Key);
+                _cache.Forget(d.Key);
+                reset.Add(d.Key);
+                _corrected.Add(d.Key);
+                _testPower?.Log($"{d.Key} was changed right after switching: set again");
+            }
+            return reset;
+        }
+
+        // The last switches and how long they took, for "Copy system info": shows on a real laptop whether time
+        // goes into the app or into Windows and the graphics driver
+        static readonly List<string> _switchLog = new List<string>();
+        internal static IReadOnlyList<string> SwitchLog => _switchLog;
+
+        void NoteSwitch(string reason, long? afterSignal, long driverMs, string what)
+        {
+            string line = $"{reason}: " + (afterSignal == null ? "" : $"started {afterSignal} ms after Windows reported it, ") +
+                          $"Windows took {driverMs} ms ({NativeDisplay.TakeSteps()}): {what}";
+            _switchLog.Add($"{DateTime.Now:HH:mm:ss} {line}");
+            if (_switchLog.Count > 10) _switchLog.RemoveAt(0);
+            _testPower?.Log("switch " + line);
+        }
+
+        /// <param name="picture">The rate its picture shows; null = the same as the tray icon.</param>
+        void Notify(string title, string text, ToolTipIcon icon = ToolTipIcon.Info, bool force = false, RateTarget? picture = null)
         {
             if (!_settings.Notifications && !force) return;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             _testPower?.Log($"notify {icon}: {title} | {text.Replace("\n", " / ")}");
-            _tray.ShowBalloonTip(3000, title, text, icon);
+            // Information gets the current rate as its picture; a warning keeps Windows' warning sign
+            if (icon != ToolTipIcon.Info || _iconDrawn.argb == 0 ||   // 0: the tray icon hasn't been drawn yet
+                !Balloon.Show(_tray, title, text, RenderIcon(picture?.Hz ?? _iconDrawn.hz, Color.FromArgb(_iconDrawn.argb),
+                                                             Balloon.IconSize, picture?.Dynamic ?? _iconDrawn.dynamic)))
+                _tray.ShowBalloonTip(3000, title, text, icon);
             _notifyTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }
 
@@ -561,7 +767,10 @@ namespace PowerHz
             if (_currentIcon == null || look != _iconDrawn)   // redraw only when what it shows changes
             {
                 _iconDrawn = look;
-                DrawIcon(hz, bg, size, dyn);
+                var newIcon = RenderIcon(hz, bg, size, dyn);
+                _tray.Icon = newIcon;
+                _currentIcon?.Dispose();
+                _currentIcon = newIcon;
             }
 
             var ds = main != null ? _settings.Get(main.Key) : null;
@@ -605,7 +814,7 @@ namespace PowerHz
             return tip.Length > 63 ? tip.Substring(0, 63) : tip;
         }
 
-        void DrawIcon(int hz, Color bg, int size, bool dynamic)
+        static Icon RenderIcon(int hz, Color bg, int size, bool dynamic)
         {
             using (var bmp = new Bitmap(size, size))
             using (var g = Graphics.FromImage(bmp))
@@ -636,11 +845,8 @@ namespace PowerHz
                 }
 
                 IntPtr h = bmp.GetHicon();
-                var newIcon = (Icon)Icon.FromHandle(h).Clone();
-                DestroyIcon(h);
-                _tray.Icon = newIcon;
-                _currentIcon?.Dispose();
-                _currentIcon = newIcon;
+                try { using (var i = Icon.FromHandle(h)) return (Icon)i.Clone(); }
+                finally { DestroyIcon(h); }
             }
         }
 
@@ -676,6 +882,7 @@ namespace PowerHz
             _menu.Dispose();
             (_menu.Tag as Font)?.Dispose();
             _currentIcon?.Dispose();
+            Balloon.Release();
             base.ExitThreadCore();
         }
     }
@@ -696,6 +903,13 @@ namespace PowerHz
         readonly Dictionary<string, (string dev, int hz, bool ac)> _applied = new Dictionary<string, (string, int, bool)>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, (string dev, int hz, bool ac, int tries)> _failed = new Dictionary<string, (string, int, bool, int)>(StringComparer.OrdinalIgnoreCase);
 
+        readonly HashSet<string> _held = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // failures not reported yet
+
+        /// <summary>A failure right after a power change isn't reported: the retry may well work.</summary>
+        public void HoldWarning(string key) => _held.Add(key);
+        /// <summary>True (once) if this display has a failure that wasn't reported.</summary>
+        public bool TakeHeldWarning(string key) => _held.Remove(key);
+
         static bool Same(string a, string b) => string.Equals(a ?? "", b ?? "", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>True if a display-change event should leave this display alone.</summary>
@@ -707,6 +921,7 @@ namespace PowerHz
         {
             _applied[key] = (dev, hz, ac);
             _failed.Remove(key);
+            _held.Remove(key);
         }
 
         /// <summary>Records a refused change; returns how many times in a row this target has failed.</summary>
@@ -723,6 +938,7 @@ namespace PowerHz
         {
             _applied.Remove(key);
             _failed.Remove(key);
+            _held.Remove(key);
         }
 
         public void KeepOnly(IEnumerable<string> connectedKeys)
@@ -730,12 +946,14 @@ namespace PowerHz
             var keep = new HashSet<string>(connectedKeys, StringComparer.OrdinalIgnoreCase);
             foreach (var k in _applied.Keys.Where(k => !keep.Contains(k)).ToList()) _applied.Remove(k);
             foreach (var k in _failed.Keys.Where(k => !keep.Contains(k)).ToList()) _failed.Remove(k);
+            _held.RemoveWhere(k => !keep.Contains(k));
         }
 
         public void Clear()
         {
             _applied.Clear();
             _failed.Clear();
+            _held.Clear();
         }
     }
 
@@ -803,6 +1021,73 @@ namespace PowerHz
         }
 
         public void Dispose() => _watch.Dispose();
+    }
+
+    /// <summary>
+    /// A tray notification with its own picture. NotifyIcon.ShowBalloonTip only offers Windows' "i" sign, and
+    /// Windows 11 shows an old tray icon next to it (e.g. "60" on "Plugged in: set to 120 Hz").
+    /// </summary>
+    internal static class Balloon
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct NOTIFYICONDATA
+        {
+            public int cbSize;
+            public IntPtr hWnd;
+            public int uID, uFlags, uCallbackMessage;
+            public IntPtr hIcon;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string szTip;
+            public int dwState, dwStateMask;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string szInfo;
+            public int uTimeoutOrVersion;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string szInfoTitle;
+            public int dwInfoFlags;
+            public Guid guidItem;
+            public IntPtr hBalloonIcon;
+        }
+
+        const int NIM_MODIFY = 1, NIF_INFO = 0x10, NIIF_USER = 0x4, NIIF_LARGE_ICON = 0x20;
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern bool Shell_NotifyIcon(int message, ref NOTIFYICONDATA data);
+
+        internal static int StructSize => Marshal.SizeOf(typeof(NOTIFYICONDATA));
+
+        static Icon _shown;   // kept until the next one: Windows may still be drawing it
+
+        public static int IconSize => Math.Max(64, SystemInformation.IconSize.Width * 2);
+
+        /// <summary>Takes ownership of picture. False if it couldn't be shown (use ShowBalloonTip instead).</summary>
+        public static bool Show(NotifyIcon tray, string title, string text, Icon picture)
+        {
+            try
+            {
+                // The same window and number NotifyIcon registered, so clicks on the notification still reach it
+                const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+                var window = typeof(NotifyIcon).GetField("window", Private)?.GetValue(tray) as NativeWindow;
+                var id = typeof(NotifyIcon).GetField("id", Private)?.GetValue(tray);
+                if (window != null && window.Handle != IntPtr.Zero && id is int uid)
+                {
+                    var data = new NOTIFYICONDATA
+                    {
+                        cbSize = Marshal.SizeOf(typeof(NOTIFYICONDATA)), hWnd = window.Handle, uID = uid, uFlags = NIF_INFO,
+                        szTip = "", szInfoTitle = Cut(title, 63), szInfo = Cut(text, 255),
+                        dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON, hBalloonIcon = picture.Handle
+                    };
+                    if (Shell_NotifyIcon(NIM_MODIFY, ref data))
+                    {
+                        _shown?.Dispose();
+                        _shown = picture;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            picture.Dispose();
+            return false;
+        }
+
+        static string Cut(string s, int max) => string.IsNullOrEmpty(s) ? " " : s.Length > max ? s.Substring(0, max) : s;
+
+        public static void Release() { _shown?.Dispose(); _shown = null; }
     }
 
     internal static class MemoryTrim

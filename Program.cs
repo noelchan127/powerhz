@@ -65,6 +65,7 @@ namespace PowerHz
                 Application.ThreadException += (s, e) => LogError(e.Exception);
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => LogError(e.ExceptionObject as Exception);
 
+                NotificationIdentity.Register();
                 TrayApp app;
                 try { app = new TrayApp(background, testPower); }
                 catch (Exception ex)
@@ -79,6 +80,34 @@ namespace PowerHz
                 Application.Run(app);
             }
             return 0;
+        }
+
+        /// <summary>
+        /// The name and small icon at the top of the app's notifications. Without this, Windows invents an
+        /// identity for the tray icon and keeps the first icon it ever saw there, for good: "60" on every
+        /// notification for anyone who used 1.3.0 or earlier.
+        /// </summary>
+        static class NotificationIdentity
+        {
+            [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SetCurrentProcessExplicitAppUserModelID(string id);
+
+            /// <summary>Must run before the tray icon or any window is made. Needs app.ico next to the app (the installer puts it there).</summary>
+            public static void Register()
+            {
+                try
+                {
+                    string icon = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.ExecutablePath), "app.ico");
+                    if (!System.IO.File.Exists(icon)) return;   // a bare copy of the exe: as before
+                    using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\AppUserModelId\" + AppInfo.NotificationId))
+                    {
+                        if (k.GetValue("DisplayName") as string != AppInfo.Name) k.SetValue("DisplayName", AppInfo.Name);
+                        if (k.GetValue("IconUri") as string != icon) k.SetValue("IconUri", icon);
+                    }
+                    int hr = SetCurrentProcessExplicitAppUserModelID(AppInfo.NotificationId);
+                    if (hr < 0) Marshal.ThrowExceptionForHR(hr);
+                }
+                catch (Exception ex) { LogError(ex); }
+            }
         }
 
         internal static string ErrorLogPath => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "PowerHz-errors.log");
